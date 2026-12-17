@@ -145,6 +145,10 @@ class PreFlushToolWalRecorder(
     ): PreFlushRecordResult {
         val snapshotDir = File(File(filesDir, "snapshots"), projectUuid).apply { mkdirs() }
         val walFile = File(snapshotDir, "active_turn.wal")
+        val turnIdFile = File(snapshotDir, "active_turn.id")
+        if (AtomicFilePersistence.readBytesOrNull(turnIdFile)?.toString(Charsets.UTF_8) != turnUuid) {
+            AtomicFilePersistence.writeBytesBlocking(turnIdFile, turnUuid.toByteArray(Charsets.UTF_8))
+        }
         val undoDir = File(File(snapshotDir, "undo_staging"), sanitizePathToken(toolCall.toolCallId))
         val workspaceRoot = workspaceRootResolver(projectUuid).canonicalFile
         val workspacePrefix = workspaceRoot.path + File.separator
@@ -215,7 +219,8 @@ class PreFlushToolWalRecorder(
         recordType: Byte,
         plainJson: String,
     ) {
-        val seq = nextSeq++
+        val seq = countExistingFrames(walFile) + 1
+        nextSeq = seq + 1
         val aad = "$projectUuid||$turnUuid||$seq".toByteArray(Charsets.UTF_8)
         val envelope = cipherBackend.encrypt(
             alias = keyAlias,
@@ -246,6 +251,30 @@ class PreFlushToolWalRecorder(
             fos.flush()
             fos.fd.sync()
         }
+    }
+
+    private fun countExistingFrames(walFile: File): Int {
+        if (!walFile.isFile || walFile.length() < 8L) return 0
+        var count = 0
+        java.io.DataInputStream(FileInputStream(walFile).buffered()).use { dis ->
+            var remaining = walFile.length()
+            while (remaining >= 8L) {
+                val len = dis.readInt()
+                dis.readInt() // crc
+                remaining -= 8L
+                if (len <= 0 || len.toLong() > remaining) break
+                var skipped = 0L
+                while (skipped < len) {
+                    val s = dis.skip(len - skipped)
+                    if (s <= 0) break
+                    skipped += s
+                }
+                if (skipped < len) break
+                remaining -= len
+                count++
+            }
+        }
+        return count
     }
 
     companion object {
