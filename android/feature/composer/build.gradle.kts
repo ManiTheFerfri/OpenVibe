@@ -13,6 +13,7 @@ android {
 dependencies {
     api(project(":feature:media"))
     api(project(":feature:voice"))
+    implementation(project(":resilience"))
     implementation(libs.coil.compose)
     implementation(libs.coil.svg)
     // Activity-result launchers for the Photos/Files pickers and the mic, camera and location prompts.
@@ -23,4 +24,5 @@ dependencies {
     implementation(libs.camerax.compose)
     // ContentResolver/Bitmap encode-decode in the ported loader and photo-fixture JVM tests.
     testImplementation(libs.robolectric)
+    testImplementation(libs.okhttp.mockwebserver)
 }
