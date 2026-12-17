@@ -40,4 +40,40 @@
     <string name="openvibe_banners_overflow_title">همه اعلان‌های فعال (%1$d)</string>
     <string name="openvibe_banners_ime_compact_strip">%1$d اعلان فعال · برای باز کردن بزنید</string>
     <string name="openvibe_banners_dismiss">بستن</string>
+
+    <!-- OpenVibe M21 Network, Thermal & LMKD Recovery Banners -->
+    <string name="openvibe_net_retrying_title">تلاش مجدد برای اتصال (%1$d/%2$d) · %3$dث</string>
+    <string name="openvibe_net_captive_hint">ممکن است ورود به درگاه شبکه لازم باشد.</string>
+    <string name="openvibe_net_frozen_title">نوبت متوقف شد (آفلاین) · %1$s ذخیره شد</string>
+    <string name="openvibe_net_retry_now">تلاش مجدد</string>
+    <string name="openvibe_net_pause_edit">توقف و ویرایش</string>
+    <string name="openvibe_net_abort_unlock">لغو و باز کردن قفل</string>
+
+    <string name="openvibe_thermal_elevated_title">دمای دستگاه بالاست (%1$.1f°C)</string>
+    <string name="openvibe_thermal_elevated_plugged">دستگاه در حال شارژ و گرم است. کار پس‌زمینه ادامه دارد.</string>
+    <string name="openvibe_thermal_elevated_unplugged">دمای دستگاه افزایش یافته است. کار پس‌زمینه ادامه دارد.</string>
+    <string name="openvibe_thermal_critical_title">داغی بحرانی دستگاه (%1$.1f°C)</string>
+    <string name="openvibe_thermal_critical_detail">محافظت حرارتی خودکار برای خنک شدن دستگاه فعال است.</string>
+    <string name="openvibe_thermal_snooze_15m">تعویق ۱۵د</string>
+    <string name="openvibe_thermal_snooze_10m">تعویق ۱۰د</string>
+    <string name="openvibe_thermal_mitigation_saf">توقف SAF ورودی</string>
+    <string name="openvibe_thermal_mitigation_cache">کاهش حافظه کش</string>
+    <string name="openvibe_thermal_mitigation_workers">محدودیت پردازش (%1$s)</string>
+    <string name="openvibe_thermal_mitigation_fps">ترمینال %1$d فریم</string>
+
+    <string name="openvibe_lmkd_collecting_title">بازیابی نشست · بررسی خطا</string>
+    <string name="openvibe_lmkd_collecting_detail">در حال جمع‌آوری گزارش کرش پیش از ادامه.</string>
+    <string name="openvibe_lmkd_scrubbing_title">بازیابی نشست · بررسی فضای کاری</string>
+    <string name="openvibe_lmkd_scrubbing_detail">بررسی سلامت پایگاه‌داده و بازگردانی تغییرات ناتمام.</string>
+    <string name="openvibe_lmkd_shell_approval_title">دستور شل نیمه‌کاره نیازمند تأیید است</string>
+    <string name="openvibe_lmkd_shell_approval_detail">یک دستور شل یا زیرعامل قطع شد. پیش از ادامه نوبت بررسی کنید.</string>
+    <string name="openvibe_lmkd_file_review_title">بازبینی فایل‌های بازگردانی (%1$d)</string>
+    <string name="openvibe_lmkd_file_review_detail">برخی فایل‌های بزرگ یا تغییریافته نیازمند بازبینی دستی هستند.</string>
+    <string name="openvibe_lmkd_rebooting_title">راه‌اندازی مجدد موتور و ادامه نوبت…</string>
+    <string name="openvibe_lmkd_rebooting_detail">سقف حافظه برای پایداری به %1$d%% کاهش یافت.</string>
+    <string name="openvibe_lmkd_halted_title">بازیابی خودکار پس از %1$d تلاش متوقف شد</string>
+    <string name="openvibe_lmkd_approve_shell">ادامه نوبت</string>
+    <string name="openvibe_lmkd_approve_files">تأیید و ادامه</string>
+    <string name="openvibe_lmkd_manual_resume">ادامه دستی</string>
+    <string name="openvibe_lmkd_abort">لغو بازیابی</string>
 </resources>

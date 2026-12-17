@@ -212,4 +212,40 @@
     <string name="openvibe_banners_overflow_title">All Active Notices (%1$d)</string>
     <string name="openvibe_banners_ime_compact_strip">%1$d active notice · Tap to expand</string>
     <string name="openvibe_banners_dismiss">Dismiss</string>
+
+    <!-- OpenVibe M21 Network, Thermal & LMKD Recovery Banners -->
+    <string name="openvibe_net_retrying_title">Reconnecting (%1$d/%2$d) · %3$ds</string>
+    <string name="openvibe_net_captive_hint">Captive portal sign-in may be required.</string>
+    <string name="openvibe_net_frozen_title">Turn Frozen (Offline) · %1$s snapshot sealed</string>
+    <string name="openvibe_net_retry_now">Retry</string>
+    <string name="openvibe_net_pause_edit">Pause &amp; Edit</string>
+    <string name="openvibe_net_abort_unlock">Abort &amp; Unlock</string>
+
+    <string name="openvibe_thermal_elevated_title">Device Warm (%1$.1f°C)</string>
+    <string name="openvibe_thermal_elevated_plugged">Device is charging and running warm. Background work continues.</string>
+    <string name="openvibe_thermal_elevated_unplugged">Device temperature is elevated. Background work continues.</string>
+    <string name="openvibe_thermal_critical_title">Critical Overheat (%1$.1f°C)</string>
+    <string name="openvibe_thermal_critical_detail">Automatic thermal protection is active to cool the device.</string>
+    <string name="openvibe_thermal_snooze_15m">Snooze 15m</string>
+    <string name="openvibe_thermal_snooze_10m">Snooze 10m</string>
+    <string name="openvibe_thermal_mitigation_saf">Inbound SAF Paused</string>
+    <string name="openvibe_thermal_mitigation_cache">Cache Trimmed</string>
+    <string name="openvibe_thermal_mitigation_workers">Workers Capped (%1$s)</string>
+    <string name="openvibe_thermal_mitigation_fps">Terminal %1$d FPS</string>
+
+    <string name="openvibe_lmkd_collecting_title">Recovering Session · Inspecting Crash</string>
+    <string name="openvibe_lmkd_collecting_detail">Collecting kernel/logcat forensics before resuming.</string>
+    <string name="openvibe_lmkd_scrubbing_title">Recovering Session · Auditing Workspace</string>
+    <string name="openvibe_lmkd_scrubbing_detail">Checking SQLite integrity and rolling back incomplete edits.</string>
+    <string name="openvibe_lmkd_shell_approval_title">Interrupted Shell Command Needs Approval</string>
+    <string name="openvibe_lmkd_shell_approval_detail">An in-flight shell/subagent command was interrupted. Review before resuming turn.</string>
+    <string name="openvibe_lmkd_file_review_title">Crash Rollback Needs File Review (%1$d)</string>
+    <string name="openvibe_lmkd_file_review_detail">Some large or externally modified files could not be auto-restored.</string>
+    <string name="openvibe_lmkd_rebooting_title">Rebooting Engine &amp; Resuming Turn…</string>
+    <string name="openvibe_lmkd_rebooting_detail">Memory ceiling stepped down to %1$d%% for stability.</string>
+    <string name="openvibe_lmkd_halted_title">Auto-Recovery Halted After %1$d Attempts</string>
+    <string name="openvibe_lmkd_approve_shell">Resume Turn</string>
+    <string name="openvibe_lmkd_approve_files">Approve &amp; Continue</string>
+    <string name="openvibe_lmkd_manual_resume">Manual Resume</string>
+    <string name="openvibe_lmkd_abort">Abort Recovery</string>
 </resources>

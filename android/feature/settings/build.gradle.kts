@@ -16,6 +16,8 @@ dependencies {
     // Settings › Advanced › Developer shows the devtools screen (devtools depends only on core and server).
     implementation(project(":devtools"))
     implementation(project(":resilience"))
+    implementation(project(":engine"))
+    implementation(project(":updater"))
 }
 
 dependencies {
@@ -36,4 +38,6 @@ dependencies {
 // What's New's dot symbol (vector drawable on a Canvas) in the ported WhatsNewDotSymbolTests.
 dependencies {
     testImplementation(libs.robolectric)
+    testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(libs.androidx.datastore.preferences)
 }

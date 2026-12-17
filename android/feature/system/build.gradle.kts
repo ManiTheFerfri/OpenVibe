@@ -9,6 +9,8 @@ android {
 // The graph is acyclic: media, voice, system < transcript, composer, settings < session < drawer <
 // app.
 dependencies {
+    implementation(project(":resilience"))
+    implementation(project(":recovery"))
     implementation(libs.glance.appwidget)
     implementation(libs.glance.material3)
     implementation(libs.androidx.work.runtime)
