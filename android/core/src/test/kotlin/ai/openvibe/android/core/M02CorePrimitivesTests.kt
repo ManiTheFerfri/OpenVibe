@@ -212,9 +212,24 @@ class M02CorePrimitivesTests {
         assertEquals(VaultHealthState.KEY_INVALIDATED_REENTRY_NEEDED, vault.healthState.value)
         assertEquals(ApiProfile.ZEN_FREE_TIER, prefsRepo.current().apiProfile)
 
-        // Re-entering a new secret restores healthy state
+        // Re-entering a new secret restores healthy state & uses fresh random IVs per encryption
         vault.putSecret(EncryptedCredentialsVault.SLOT_OPENAI_KEY, "sk-new-openai")
+        val firstDisk = vaultFile.readText(Charsets.UTF_8)
+        vault.putSecret(EncryptedCredentialsVault.SLOT_OPENAI_KEY, "sk-new-openai")
+        val secondDisk = vaultFile.readText(Charsets.UTF_8)
+        assertFalse("Fresh GCM IV must yield distinct ciphertexts", firstDisk == secondDisk)
         assertEquals(VaultHealthState.HEALTHY, vault.healthState.value)
         assertNotNull(vault.getSecret(EncryptedCredentialsVault.SLOT_OPENAI_KEY))
+
+        // Slot-swap AAD mismatch must fail closed with AEADBadTagException
+        val swappedDisk = secondDisk.replace(
+            EncryptedCredentialsVault.SLOT_OPENAI_KEY,
+            EncryptedCredentialsVault.SLOT_ANTHROPIC_KEY,
+        )
+        AtomicFilePersistence.writeUtf8(vaultFile, swappedDisk)
+        assertNull(vault.getSecret(EncryptedCredentialsVault.SLOT_ANTHROPIC_KEY))
+        assertEquals(VaultHealthState.KEY_INVALIDATED_REENTRY_NEEDED, vault.healthState.value)
+        assertFalse(vaultFile.exists())
+        assertEquals(ApiProfile.ZEN_FREE_TIER, prefsRepo.current().apiProfile)
     }
 }

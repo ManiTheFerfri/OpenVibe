@@ -10,6 +10,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import android.system.Os
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -100,6 +101,10 @@ class AndroidKeyStoreCipherBackend : VaultCipherBackend {
             .setRandomizedEncryptionRequired(true)
         if (requireUserAuth) {
             builder.setUserAuthenticationRequired(true)
+            builder.setUserAuthenticationParameters(
+                300,
+                KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
+            )
         }
         keyGen.init(builder.build())
         return keyGen.generateKey()
@@ -201,7 +206,12 @@ class EncryptedCredentialsVault(
     val healthState: StateFlow<VaultHealthState> = _healthState.asStateFlow()
 
     suspend fun putSecret(slotId: String, secretUtf8: String, requireUserAuth: Boolean = false) {
-        putSecretBytes(slotId, secretUtf8.toByteArray(Charsets.UTF_8), requireUserAuth)
+        val plainBytes = secretUtf8.toByteArray(Charsets.UTF_8)
+        try {
+            putSecretBytes(slotId, plainBytes, requireUserAuth)
+        } finally {
+            plainBytes.fill(0)
+        }
     }
 
     suspend fun putSecretBytes(slotId: String, secretBytes: ByteArray, requireUserAuth: Boolean = false) {
@@ -218,6 +228,11 @@ class EncryptedCredentialsVault(
             } catch (e: KeyPermanentlyInvalidatedException) {
                 handleInvalidationLocked(e)
                 throw e
+            } catch (e: Exception) {
+                if (e.cause is KeyPermanentlyInvalidatedException) {
+                    handleInvalidationLocked(e)
+                }
+                throw e
             }
             val encoded = Base64.getEncoder().encodeToString(payload)
             val next = existing.copy(slots = existing.slots + (slotId to encoded))
@@ -226,8 +241,14 @@ class EncryptedCredentialsVault(
         }
     }
 
-    suspend fun getSecret(slotId: String, requireUserAuth: Boolean = false): String? =
-        getSecretBytes(slotId, requireUserAuth)?.toString(Charsets.UTF_8)
+    suspend fun getSecret(slotId: String, requireUserAuth: Boolean = false): String? {
+        val bytes = getSecretBytes(slotId, requireUserAuth) ?: return null
+        return try {
+            bytes.toString(Charsets.UTF_8)
+        } finally {
+            bytes.fill(0)
+        }
+    }
 
     suspend fun getSecretBytes(slotId: String, requireUserAuth: Boolean = false): ByteArray? =
         mutex.withLock {
@@ -300,7 +321,12 @@ class EncryptedCredentialsVault(
     }
 
     private suspend fun persistEnvelopeLocked(envelope: VaultEnvelope) {
+        vaultFile.parentFile?.let { parent ->
+            if (!parent.exists()) parent.mkdirs()
+            runCatching { Os.chmod(parent.absolutePath, 448) } // 0700
+        }
         AtomicFilePersistence.writeUtf8(vaultFile, json.encodeToString(envelope))
+        runCatching { Os.chmod(vaultFile.absolutePath, 384) } // 0600
     }
 
     private suspend fun handleInvalidationLocked(@Suppress("UNUSED_PARAMETER") cause: Throwable) {

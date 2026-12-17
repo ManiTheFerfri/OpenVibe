@@ -116,6 +116,7 @@ class M02CoreInstrumentedTest {
             val secret = "sk-proj-real-android-keystore-test"
             vault.putSecret(EncryptedCredentialsVault.SLOT_OPENAI_KEY, secret)
             assertEquals(VaultHealthState.HEALTHY, vault.healthState.value)
+            assertEquals(0x180, android.system.Os.stat(secFile.absolutePath).st_mode and 0x1FF)
             assertFalse(secFile.readText().contains(secret))
             assertEquals(secret, vault.getSecret(EncryptedCredentialsVault.SLOT_OPENAI_KEY))
 

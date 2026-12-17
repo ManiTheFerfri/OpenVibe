@@ -104,7 +104,7 @@ class OpenVibePreferencesRepository(
             seccompTestedBuildFingerprint = prefs[KEY_SECCOMP_TESTED_BUILD_FINGERPRINT] ?: "",
             lastProcessedExitInfoTimestampMs = prefs[KEY_LAST_PROCESSED_EXIT_INFO_TS_MS] ?: 0L,
             activeProjectUuid = prefs[KEY_ACTIVE_PROJECT_UUID],
-            editorFontSizeSp = prefs[KEY_EDITOR_FONT_SIZE_SP] ?: 13.5f,
+            editorFontSizeSp = (prefs[KEY_EDITOR_FONT_SIZE_SP] ?: 13.5f).coerceIn(10.0f, 22.0f),
             editorAutoSaveIdle = prefs[KEY_EDITOR_AUTO_SAVE_IDLE] ?: true,
             oemAutostartAcknowledged = prefs[KEY_OEM_AUTOSTART_ACKNOWLEDGED] ?: false,
         )

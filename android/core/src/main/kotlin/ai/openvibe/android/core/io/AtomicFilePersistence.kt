@@ -12,7 +12,6 @@ import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -30,10 +29,12 @@ object AtomicFilePersistence {
 
     val dispatcher: CoroutineDispatcher get() = atomicIoPool
 
-    private val renameLocks = ConcurrentHashMap<String, ReentrantLock>()
+    private val renameLockStripes = Array(64) { ReentrantLock() }
 
-    private fun renameLockFor(target: File): ReentrantLock =
-        renameLocks.computeIfAbsent(target.canonicalPath) { ReentrantLock() }
+    private fun renameLockFor(target: File): ReentrantLock {
+        val hash = target.canonicalPath.hashCode() and 0x7FFFFFFF
+        return renameLockStripes[hash % renameLockStripes.size]
+    }
 
     suspend fun writeUtf8(target: File, content: String) {
         writeBytes(target, content.toByteArray(Charsets.UTF_8))
