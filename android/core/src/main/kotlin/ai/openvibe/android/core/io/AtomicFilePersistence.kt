@@ -105,7 +105,7 @@ object AtomicFilePersistence {
         }
     }
 
-    private fun fsyncDirectory(parent: File) {
+    fun fsyncDirectory(parent: File) {
         try {
             val dirFd = Os.open(parent.absolutePath, OsConstants.O_RDONLY, 0)
             try {

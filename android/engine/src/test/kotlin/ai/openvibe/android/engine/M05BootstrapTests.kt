@@ -1,0 +1,333 @@
+package ai.openvibe.android.engine
+
+import ai.openvibe.android.core.preferences.OpenVibePreferencesRepository
+import ai.openvibe.android.core.time.TestMonotonicClock
+import ai.openvibe.android.engine.bootstrap.AssetRootfsVerifyAndExtractor
+import ai.openvibe.android.engine.bootstrap.BootstrapFailureException
+import ai.openvibe.android.engine.bootstrap.BootstrapFailureReason
+import ai.openvibe.android.engine.bootstrap.BootstrapUiState
+import ai.openvibe.android.engine.bootstrap.EngineBootstrapController
+import ai.openvibe.android.engine.bootstrap.GitProxyRule
+import ai.openvibe.android.engine.bootstrap.ProotCommandResult
+import ai.openvibe.android.engine.bootstrap.ProotProcessExecutor
+import ai.openvibe.android.engine.bootstrap.ProotSeccompSelfTester
+import ai.openvibe.android.engine.bootstrap.RootfsArchiveSource
+import ai.openvibe.android.engine.bootstrap.RootfsPackageMeta
+import com.github.luben.zstd.ZstdOutputStream
+import kotlinx.coroutines.runBlocking
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.MessageDigest
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = android.app.Application::class)
+class M05BootstrapTests {
+    @get:Rule val tempDir = TemporaryFolder()
+
+    private fun newTestPrefs(name: String): OpenVibePreferencesRepository =
+        OpenVibePreferencesRepository(
+            RuntimeEnvironment.getApplication(),
+            file = File(tempDir.newFolder("ds-$name"), "openvibe_preferences.preferences_pb"),
+        )
+
+    private sealed interface TarSpec {
+        val name: String
+        data class Regular(override val name: String, val body: ByteArray, val mode: Int = 0x1A4) : TarSpec
+        data class Symlink(override val name: String, val target: String) : TarSpec
+        data class Dir(override val name: String, val mode: Int = 0x1ED) : TarSpec
+    }
+
+    private fun buildTarZst(entries: List<TarSpec>): Pair<ByteArray, String> {
+        val baos = ByteArrayOutputStream()
+        ZstdOutputStream(baos).use { zos ->
+            TarArchiveOutputStream(zos).apply {
+                setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
+            }.use { tos ->
+                for (item in entries) {
+                    when (item) {
+                        is TarSpec.Dir -> {
+                            val e = TarArchiveEntry("${item.name.trimEnd('/')}/")
+                            e.mode = item.mode
+                            tos.putArchiveEntry(e)
+                            tos.closeArchiveEntry()
+                        }
+                        is TarSpec.Regular -> {
+                            val e = TarArchiveEntry(item.name)
+                            e.size = item.body.size.toLong()
+                            e.mode = item.mode
+                            tos.putArchiveEntry(e)
+                            tos.write(item.body)
+                            tos.closeArchiveEntry()
+                        }
+                        is TarSpec.Symlink -> {
+                            val e = TarArchiveEntry(item.name, TarArchiveEntry.LF_SYMLINK)
+                            e.linkName = item.target
+                            tos.putArchiveEntry(e)
+                            tos.closeArchiveEntry()
+                        }
+                    }
+                }
+                tos.finish()
+            }
+        }
+        val bytes = baos.toByteArray()
+        val sha = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        return bytes to sha
+    }
+
+    private fun makeMeta(shaHex: String, uncompressedBytes: Long = 1_000_000L): RootfsPackageMeta =
+        RootfsPackageMeta(
+            rootfsSchemaVersion = 1,
+            abi = "x86_64",
+            opencodeBundledVersion = "2.5.1",
+            nodeBundledVersion = "24.24.0",
+            uncompressedBytes = uncompressedBytes,
+            inodeCount = 20,
+            compressedSha256Hex = shaHex,
+            shimCount = 27,
+        )
+
+    @Test
+    fun extractsRootfsSwapsAtomicallyPreservesGitUserAndEnforcesScopedSafeDirectory() = runBlocking {
+        val filesRoot = tempDir.newFolder("files")
+        // Pre-seed non-empty existing rootfs dir to test ENOTEMPTY-safe directory promotion
+        val oldRootfs = File(filesRoot, "rootfs").apply {
+            mkdirs()
+            File(this, "stale_marker.txt").writeText("old")
+        }
+
+        val (archive, sha) = buildTarZst(
+            listOf(
+                TarSpec.Regular("opt/opencode/bin/opencode", "opencode-elf".toByteArray(), mode = 0x1ED),
+                TarSpec.Regular("usr/local/bin/node", "node-elf".toByteArray(), mode = 0x1ED),
+                TarSpec.Symlink("usr/bin/fd", "fdfind"),
+                TarSpec.Regular("etc/npmrc", "cache=/var/cache/npm\n".toByteArray()),
+            ),
+        )
+        val extractor = AssetRootfsVerifyAndExtractor(
+            context = RuntimeEnvironment.getApplication(),
+            filesDir = filesRoot,
+            clock = TestMonotonicClock(),
+            availableBytesProvider = { 4_000_000_000L },
+            abiOverride = "x86_64",
+        )
+        val source = RootfsArchiveSource(
+            meta = makeMeta(sha),
+            totalCompressedBytes = archive.size.toLong(),
+            openStream = { ByteArrayInputStream(archive) },
+        )
+
+        val manifest = extractor.verifyOrExtractIfNeeded(archiveOverride = source).getOrThrow()
+        assertEquals("2.5.1", manifest.opencodeBundledVersion)
+        assertTrue(File(oldRootfs, "opt/opencode/bin/opencode").isFile)
+        assertFalse("Old rootfs stale marker must be atomically replaced", File(oldRootfs, "stale_marker.txt").exists())
+
+        // Preserve existing [user] section while updating scoped safe.directory and insteadOf proxy rules
+        val gitConfig = File(oldRootfs, "root/.gitconfig")
+        gitConfig.writeText("[user]\n\tname = Mani\n\temail = mani@example.com\n")
+        extractor.synthesiseBaseGuestFiles(
+            rootDir = oldRootfs,
+            activeProjectUuid = "proj-123",
+            gitProxyRules = listOf(GitProxyRule(allowedHost = "github.com", gitProxyPort = 4099)),
+        )
+        val synthesized = gitConfig.readText()
+        assertTrue(synthesized.contains("name = Mani"))
+        assertTrue(synthesized.contains("email = mani@example.com"))
+        assertTrue(synthesized.contains("directory = /workspace/proj-123"))
+        assertFalse("Wildcard safe.directory = * is strictly forbidden", synthesized.contains("directory = *"))
+        assertTrue(synthesized.contains("[url \"http://127.0.0.1:4099/https/github.com/\"]"))
+        assertTrue(synthesized.contains("insteadOf = https://github.com/"))
+    }
+
+    @Test
+    fun tc33BlocksTwoStepSymlinkEscapeAndDigestMismatchAndLowDiskSpace() = runBlocking {
+        val filesRoot = tempDir.newFolder("files-sec")
+        val outsideTarget = File(filesRoot, "outside_secret.txt").apply { writeText("keep") }
+        val extractor = AssetRootfsVerifyAndExtractor(
+            context = RuntimeEnvironment.getApplication(),
+            filesDir = filesRoot,
+            clock = TestMonotonicClock(),
+            availableBytesProvider = { 4_000_000_000L },
+            abiOverride = "x86_64",
+        )
+
+        // 1. Two-step tar symlink escape: etc/sym -> /data/user/0/ai.openvibe.android/files, then etc/sym/pwn
+        val (escapeArchive, escapeSha) = buildTarZst(
+            listOf(
+                TarSpec.Symlink("etc/sym", "/data/user/0/ai.openvibe.android/files"),
+                TarSpec.Regular("etc/sym/pwn", "pwned".toByteArray()),
+            ),
+        )
+        val escRes = extractor.verifyOrExtractIfNeeded(
+            RootfsArchiveSource(makeMeta(escapeSha), escapeArchive.size.toLong()) { ByteArrayInputStream(escapeArchive) },
+        )
+        assertTrue(escRes.isFailure)
+        val escErr = escRes.exceptionOrNull() as BootstrapFailureException
+        assertEquals(BootstrapFailureReason.CORRUPT_ARCHIVE_PATH_ESCAPE, escErr.reason)
+        assertFalse("Staging must be wiped after escape", extractor.stagingDir.exists())
+        assertEquals("keep", outsideTarget.readText())
+
+        // 2. Relative symlink escape: opt/evil -> ../../../outside
+        val (relEscArchive, relEscSha) = buildTarZst(
+            listOf(TarSpec.Symlink("opt/evil", "../../../outside")),
+        )
+        val relRes = extractor.verifyOrExtractIfNeeded(
+            RootfsArchiveSource(makeMeta(relEscSha), relEscArchive.size.toLong()) { ByteArrayInputStream(relEscArchive) },
+        )
+        assertEquals(BootstrapFailureReason.CORRUPT_ARCHIVE_PATH_ESCAPE, (relRes.exceptionOrNull() as BootstrapFailureException).reason)
+
+        // 3. Digest mismatch before promotion
+        val (validArchive, _) = buildTarZst(listOf(TarSpec.Regular("bin/true", "ok".toByteArray())))
+        val badDigestRes = extractor.verifyOrExtractIfNeeded(
+            RootfsArchiveSource(makeMeta("0".repeat(64)), validArchive.size.toLong()) { ByteArrayInputStream(validArchive) },
+        )
+        assertEquals(BootstrapFailureReason.ARCHIVE_DIGEST_MISMATCH, (badDigestRes.exceptionOrNull() as BootstrapFailureException).reason)
+        assertFalse(extractor.rootfsDir.exists())
+
+        // 4. StatFs headroom gate before staging writes
+        val lowSpaceExtractor = AssetRootfsVerifyAndExtractor(
+            context = RuntimeEnvironment.getApplication(),
+            filesDir = tempDir.newFolder("files-low"),
+            clock = TestMonotonicClock(),
+            availableBytesProvider = { 100_000_000L },
+            abiOverride = "x86_64",
+        )
+        val lowRes = lowSpaceExtractor.verifyOrExtractIfNeeded(
+            RootfsArchiveSource(makeMeta("0".repeat(64), uncompressedBytes = 500_000_000L), 100L) {
+                ByteArrayInputStream(validArchive)
+            },
+        )
+        val lowErr = lowRes.exceptionOrNull() as BootstrapFailureException
+        assertEquals(BootstrapFailureReason.INSUFFICIENT_STORAGE, lowErr.reason)
+        assertTrue(lowErr.missingBytes > 0L)
+        assertFalse(lowSpaceExtractor.stagingDir.exists())
+    }
+
+    @Test
+    fun selfTesterRejectsLegacyKernelAndPersistsSeccompFallbackOnSigsys() = runBlocking {
+        val root = tempDir.newFolder("selftest")
+        val nativeDir = File(root, "native").apply { mkdirs() }
+        File(nativeDir, "libproot.so").writeText("elf")
+        File(nativeDir, "libproot_loader.so").writeText("elf")
+        val rootfs = File(root, "rootfs").apply { mkdirs() }
+        val prefsRepo = newTestPrefs("sigsys")
+
+        // Legacy Linux 4.14 rejected as non-recoverable
+        val legacyTester = ProotSeccompSelfTester(
+            context = RuntimeEnvironment.getApplication(),
+            preferencesRepository = prefsRepo,
+            filesDir = root,
+            nativeLibraryDir = nativeDir,
+            kernelReleaseProvider = { "4.14.336-android9" },
+            primaryAbiProvider = { "arm64-v8a" },
+            processExecutor = { _, _, _ -> ProotCommandResult(0, "") },
+        )
+        val legacyRes = legacyTester.verifyKernelAndGuestRuntimes(rootfs)
+        assertEquals(
+            BootstrapFailureReason.UNSUPPORTED_LEGACY_KERNEL,
+            (legacyRes.exceptionOrNull() as BootstrapFailureException).reason,
+        )
+
+        // Stage A SIGSYS (159) triggers PROOT_NO_SECCOMP=1 retry & persistence; PROOT_WITH_LIBANDROID_SHMEM must stay unset
+        val recordedEnvs = mutableListOf<Map<String, String>>()
+        val recordedCmds = mutableListOf<List<String>>()
+        val executor = ProotProcessExecutor { args, env, _ ->
+            recordedEnvs += env
+            recordedCmds += args
+            assertFalse("PROOT_WITH_LIBANDROID_SHMEM must never be set", env.containsKey("PROOT_WITH_LIBANDROID_SHMEM"))
+            val cmdStr = args.joinToString(" ")
+            when {
+                cmdStr.contains("/bin/true") && env["PROOT_NO_SECCOMP"] != "1" -> ProotCommandResult(159, "SIGSYS")
+                cmdStr.contains("/bin/true") -> ProotCommandResult(0, "")
+                cmdStr.contains("opencode --version") -> ProotCommandResult(0, "2.5.1\n")
+                else -> ProotCommandResult(0, "")
+            }
+        }
+        val tester = ProotSeccompSelfTester(
+            context = RuntimeEnvironment.getApplication(),
+            preferencesRepository = prefsRepo,
+            filesDir = root,
+            nativeLibraryDir = nativeDir,
+            kernelReleaseProvider = { "5.10.168-android13-4-00001" },
+            primaryAbiProvider = { "arm64-v8a" },
+            processExecutor = executor,
+        )
+        val okReport = tester.verifyKernelAndGuestRuntimes(rootfs).getOrThrow()
+        assertTrue(okReport.prootNoSeccompCompat)
+        assertTrue(okReport.nodeCheckPassed)
+        assertEquals("2.5.1", okReport.opencodeVersion)
+        assertTrue(prefsRepo.current().prootDisableSeccompCompat)
+        assertEquals("1", recordedEnvs.last()["PROOT_NO_SECCOMP"])
+        assertTrue(recordedCmds.first().contains("5.10.168-openvibe-arm64"))
+    }
+
+    @Test
+    fun resetAndReextractPreservesWorkspaceAndSecurity() = runBlocking {
+        val filesRoot = tempDir.newFolder("controller")
+        val nativeDir = File(filesRoot, "native").apply { mkdirs() }
+        File(nativeDir, "libproot.so").writeText("elf")
+        File(nativeDir, "libproot_loader.so").writeText("elf")
+        val workspaceMarker = File(filesRoot, "workspace/p1/main.ts").apply {
+            parentFile?.mkdirs()
+            writeText("console.log('user code');")
+        }
+        val secretMarker = File(filesRoot, "security/openvibe_secrets.bin").apply {
+            parentFile?.mkdirs()
+            writeText("encrypted-vault")
+        }
+
+        val (archive, sha) = buildTarZst(
+            listOf(
+                TarSpec.Regular("opt/opencode/bin/opencode", "oc".toByteArray(), mode = 0x1ED),
+                TarSpec.Regular("usr/local/bin/node", "nd".toByteArray(), mode = 0x1ED),
+            ),
+        )
+        val extractor = AssetRootfsVerifyAndExtractor(
+            context = RuntimeEnvironment.getApplication(),
+            filesDir = filesRoot,
+            clock = TestMonotonicClock(),
+            availableBytesProvider = { 4_000_000_000L },
+            abiOverride = "x86_64",
+        )
+        val badArchiveSource = RootfsArchiveSource(makeMeta("f".repeat(64)), archive.size.toLong()) {
+            ByteArrayInputStream(archive)
+        }
+        val controller = EngineBootstrapController(
+            extractor = extractor,
+            selfTester = ProotSeccompSelfTester(
+                context = RuntimeEnvironment.getApplication(),
+                preferencesRepository = newTestPrefs("reset"),
+                filesDir = filesRoot,
+                nativeLibraryDir = nativeDir,
+                kernelReleaseProvider = { "6.6.30-android15" },
+                primaryAbiProvider = { "x86_64" },
+                processExecutor = { args, _, _ ->
+                    if (args.contains("--version")) ProotCommandResult(0, "2.5.1\n") else ProotCommandResult(0, "")
+                },
+            ),
+        )
+
+        assertTrue(extractor.verifyOrExtractIfNeeded(badArchiveSource).isFailure)
+        extractor.rootfsDir.mkdirs()
+        File(extractor.rootfsDir, "corrupt").writeText("bad")
+        val failReset = controller.resetAndReextractRootfs()
+        // Bundled asset doesn't exist inside unit test APK, so verify failed cleanly AND preserved workspace + security
+        assertTrue(failReset.isFailure || controller.state.value is BootstrapUiState.Failed)
+        assertFalse(File(extractor.rootfsDir, "corrupt").exists())
+        assertEquals("console.log('user code');", workspaceMarker.readText())
+        assertEquals("encrypted-vault", secretMarker.readText())
+    }
+}
