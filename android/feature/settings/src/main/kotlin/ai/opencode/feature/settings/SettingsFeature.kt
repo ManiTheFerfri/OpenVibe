@@ -1,5 +1,7 @@
 package ai.opencode.feature.settings
 
+import ai.opencode.core.dependencies.VoiceAvailability
+import ai.opencode.core.dependencies.dependency
 import ai.opencode.core.store.Effect
 import ai.opencode.core.store.Reduced
 import ai.opencode.core.store.Reducer
@@ -318,6 +320,9 @@ class SettingsFeature : Reducer<SettingsFeature.State, SettingsFeature.Action> {
     }
 
     private fun push(state: State, page: SettingsPage): Reduced<State, Action> {
+        if (!dependency(VoiceAvailability) && page.isVoiceSettingsPage()) {
+            return Reduced(state)
+        }
         var next = state.copy(path = state.path + page)
         val server = state.server
         when (page) {
@@ -367,7 +372,9 @@ class SettingsFeature : Reducer<SettingsFeature.State, SettingsFeature.Action> {
             is WhatsNewEntry.Destination.Open -> push(state, destination.page.settingsPage())
             // A call before Voice is set up keeps the page and pushes Voice's settings over it.
             WhatsNewEntry.Destination.Call ->
-                if (whatsNewVoiceAvailable(state.server)) {
+                if (!dependency(VoiceAvailability)) {
+                    Reduced(state)
+                } else if (whatsNewVoiceAvailable(state.server)) {
                     Reduced(state, Effect.send(Action.Delegate(SettingsDelegate.TryWhatsNew(destination, action.entryID))))
                 } else {
                     push(state, SettingsPage.Voice)
@@ -394,4 +401,16 @@ fun WhatsNewEntry.SettingsDestination.settingsPage(): SettingsPage = when (this)
     WhatsNewEntry.SettingsDestination.Experimental -> SettingsPage.Experimental()
     is WhatsNewEntry.SettingsDestination.Experiment -> SettingsPage.Experimental(focus = id)
     WhatsNewEntry.SettingsDestination.Developer -> SettingsPage.Developer
+}
+
+internal fun SettingsPage.isVoiceSettingsPage(): Boolean = when (this) {
+    SettingsPage.Voice,
+    is SettingsPage.VoiceProvider,
+    SettingsPage.VoiceAccount,
+    SettingsPage.VoiceDelegator,
+    SettingsPage.CallVoicePicker,
+    SettingsPage.CallHistory,
+    is SettingsPage.CallReplay,
+    -> true
+    else -> false
 }

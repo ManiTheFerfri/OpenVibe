@@ -28,7 +28,7 @@ class OpenVibeM01LaunchTest {
         val pkgInfo = context.packageManager.getPackageInfo(
             context.packageName,
             PackageManager.PackageInfoFlags.of(
-                (PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES).toLong(),
+                (PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES or PackageManager.GET_ACTIVITIES).toLong(),
             ),
         )
         val permissions = pkgInfo.requestedPermissions?.toSet().orEmpty()
@@ -40,6 +40,10 @@ class OpenVibeM01LaunchTest {
         val services = pkgInfo.services?.map { it.name }?.toSet().orEmpty()
         assertFalse("ai.opencode.feature.voice.VoiceCallService" in services)
         assertFalse("ai.opencode.feature.composer.DictationRecordingService" in services)
+        assertFalse("ai.opencode.feature.system.widgets.StartCallTileService" in services)
+
+        val activities = pkgInfo.activities?.map { it.name }?.toSet().orEmpty()
+        assertFalse("ai.opencode.feature.system.intents.BackgroundCallActivity" in activities)
 
         ActivityScenario.launch<MainActivity>(
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),

@@ -2,6 +2,7 @@ package ai.opencode.feature.drawer
 
 import ai.opencode.core.log.CallTrigger
 import ai.opencode.feature.session.*
+import ai.opencode.core.dependencies.VoiceAvailability
 import ai.opencode.core.dependencies.dependency
 import ai.opencode.core.haptics.Haptic
 import ai.opencode.core.haptics.HapticsClient
@@ -250,6 +251,7 @@ internal fun HomeFeature.openSystemDestination(
         is SystemAction.Destination.Draft -> null
     }
 
+    val effectiveStartsCall = startsCall && dependency(VoiceAvailability)
     if (session == null) {
         // A draft, as New Session makes one; one already open keeps its text.
         if (s.connectionStatus == HomeConnectionFeature.State.ConnectionStatus.disconnected) return Reduced(s)
@@ -265,7 +267,7 @@ internal fun HomeFeature.openSystemDestination(
         }
         // A project that's gone is asked for again, never swapped for another.
         if (projectID != null && project == null) s = s.updatingDetail { it.copy(draftProject = null) }
-        if (startsCall) {
+        if (effectiveStartsCall) {
             val call = startSystemCall(s, inBackground, trigger)
             s = call.state
             effects += call.effect
@@ -273,7 +275,7 @@ internal fun HomeFeature.openSystemDestination(
         return Reduced(s, Effect.concatenate(effects))
     }
 
-    if (!startsCall) return Reduced(s, Effect.send(Action.SessionTapped(session.id)))
+    if (!effectiveStartsCall) return Reduced(s, Effect.send(Action.SessionTapped(session.id)))
     // Opened at once rather than after its transcript loads, so the call starts on this session;
     // the session loads its own transcript. A subagent of it on screen gives way to the session itself.
     s = s.withCatchUp(null).copy(pendingSubagentPush = null)
@@ -290,6 +292,7 @@ internal fun HomeFeature.openSystemDestination(
  */
 @Suppress("UnusedReceiverParameter")
 internal fun HomeFeature.startSystemCall(state: State, inBackground: Boolean = false, trigger: CallTrigger): HomeReduced {
+    if (!dependency(VoiceAvailability)) return Reduced(state)
     val detail = state.sessionDetail ?: return Reduced(state)
     var s = state
     if (detail.voice?.phase?.isTerminal == true) s = s.updatingDetail { it.copy(voice = null) }

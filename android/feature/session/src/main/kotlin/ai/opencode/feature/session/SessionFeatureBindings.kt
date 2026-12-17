@@ -1,5 +1,7 @@
 package ai.opencode.feature.session
 
+import ai.opencode.core.dependencies.VoiceAvailability
+import ai.opencode.core.dependencies.dependency
 import ai.opencode.feature.composer.DraftState
 import ai.opencode.feature.composer.ComposerQuote
 import ai.opencode.feature.composer.ComposerCommandOutcome
@@ -79,8 +81,12 @@ internal fun SessionFeature.reduceCallAndBindings(state: State, action: Action):
         }
 
     Action.CallButtonTapped -> {
-        CallTrigger.CallButton.log()
-        Reduced(state, Effect.send(Action.VoiceTapped))
+        if (!dependency(VoiceAvailability)) {
+            Reduced(state)
+        } else {
+            CallTrigger.CallButton.log()
+            Reduced(state, Effect.send(Action.VoiceTapped))
+        }
     }
 
     is Action.AtEarChanged ->
@@ -126,11 +132,12 @@ internal fun SessionFeature.reduceCallAndBindings(state: State, action: Action):
     }
 
     Action.VoiceTapped ->
-        if (state.voice != null) Reduced(state, Effect.send(Action.voicePresented(VoiceFeature.Action.EndTapped)))
+        if (!dependency(VoiceAvailability)) Reduced(state)
+        else if (state.voice != null) Reduced(state, Effect.send(Action.voicePresented(VoiceFeature.Action.EndTapped)))
         else callAfterDictation(state, atEar = false) ?: startCall(state)
 
     is Action.CallAudioYielded -> {
-        if (state.voice != null) {
+        if (!dependency(VoiceAvailability) || state.voice != null) {
             Reduced(state)
         } else {
             val start = startCall(state)

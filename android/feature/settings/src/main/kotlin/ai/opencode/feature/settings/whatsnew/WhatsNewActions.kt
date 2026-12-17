@@ -1,5 +1,7 @@
 package ai.opencode.feature.settings.whatsnew
 
+import ai.opencode.core.dependencies.VoiceAvailability
+import ai.opencode.core.dependencies.dependency
 import ai.opencode.core.experiments.ExperimentalFeature
 import ai.opencode.core.strings.localized
 import ai.opencode.feature.settings.R
@@ -60,4 +62,4 @@ fun SettingsFeature.State.offersWhatsNew(destination: WhatsNewEntry.Destination)
 
 /** Whether a call can start now. False until Home hands Settings its server. */
 fun whatsNewVoiceAvailable(server: OpenCodeServer?): Boolean =
-    server != null && VoiceRoutePreferences().isAvailable(server)
+    dependency(VoiceAvailability) && server != null && VoiceRoutePreferences().isAvailable(server)

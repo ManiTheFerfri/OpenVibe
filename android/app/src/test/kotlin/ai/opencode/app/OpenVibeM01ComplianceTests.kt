@@ -3,8 +3,13 @@ package ai.opencode.app
 import ai.opencode.core.dependencies.DependencyValues
 import ai.opencode.core.dependencies.VoiceAvailability
 import ai.opencode.core.testing.TestIsolationRule
+import ai.opencode.feature.drawer.HomeConnectionFeature
+import ai.opencode.feature.drawer.HomeFeature
+import ai.opencode.feature.drawer.drawerOffersCall
 import ai.opencode.feature.session.SessionFeature
 import ai.opencode.feature.session.isVoiceAvailable
+import ai.opencode.feature.settings.SettingsFeature
+import ai.opencode.feature.settings.SettingsPage
 import ai.opencode.feature.system.notifications.FcmPushTokenProvider
 import ai.opencode.server.OpenCodeServer
 import ai.opencode.server.model.OpenCodeSession
@@ -53,6 +58,26 @@ class OpenVibeM01ComplianceTests {
             )
             val state = SessionFeature.State.session(server = server, session = session)
             assertFalse(state.isVoiceAvailable)
+
+            // Reducer-level voice & dictation gates (no bypasses via CallButtonTapped/VoiceTapped/MicPressBegan).
+            val sessionReducer = SessionFeature()
+            assertEquals(state, sessionReducer.reduce(state, SessionFeature.Action.CallButtonTapped).state)
+            assertEquals(state, sessionReducer.reduce(state, SessionFeature.Action.VoiceTapped).state)
+            assertEquals(state, sessionReducer.reduce(state, SessionFeature.Action.micPressBegan).state)
+            assertEquals(state, sessionReducer.reduce(state, SessionFeature.Action.micTapped).state)
+
+            // Drawer must not offer call even when sessionDetail == null.
+            val homeState = HomeFeature.State(
+                connection = HomeConnectionFeature.State(server = server),
+                sessions = listOf(session),
+                sessionDetail = null,
+            )
+            assertFalse(homeState.drawerOffersCall)
+
+            // Settings must refuse pushing voice pages when VoiceAvailability == false.
+            val settingsState = SettingsFeature.State(server = server)
+            val pushedVoice = SettingsFeature().reduce(settingsState, SettingsFeature.Action.PagePushed(SettingsPage.Voice))
+            assertTrue(pushedVoice.state.path.isEmpty())
         }
     }
 
@@ -75,7 +100,7 @@ class OpenVibeM01ComplianceTests {
         @Suppress("DEPRECATION")
         val pkgInfo = app.packageManager.getPackageInfo(
             app.packageName,
-            PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES,
+            PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES or PackageManager.GET_ACTIVITIES,
         )
         val permissions = pkgInfo.requestedPermissions?.toSet().orEmpty()
         assertFalse(Manifest.permission.RECORD_AUDIO in permissions)
@@ -89,6 +114,10 @@ class OpenVibeM01ComplianceTests {
             .orEmpty()
         assertFalse("ai.opencode.feature.voice.VoiceCallService" in services)
         assertFalse("ai.opencode.feature.composer.DictationRecordingService" in services)
+        assertFalse("ai.opencode.feature.system.widgets.StartCallTileService" in services)
+
+        val activities: Set<String> = pkgInfo.activities?.map { it.name }?.toSet().orEmpty()
+        assertFalse("ai.opencode.feature.system.intents.BackgroundCallActivity" in activities)
     }
 
     @Test

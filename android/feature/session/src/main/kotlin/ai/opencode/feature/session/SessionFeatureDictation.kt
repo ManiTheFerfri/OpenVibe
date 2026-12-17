@@ -1,5 +1,7 @@
 package ai.opencode.feature.session
 
+import ai.opencode.core.dependencies.VoiceAvailability
+import ai.opencode.core.dependencies.dependency
 import ai.opencode.feature.composer.DraftState
 import ai.opencode.core.haptics.Haptic
 import ai.opencode.core.store.Effect
@@ -26,7 +28,7 @@ internal fun SessionFeature.reduceDictation(state: State, action: Action): Reduc
             if (state.isDictating) {
                 haptics.play(Haptic.tap)
                 finishDictation(state, send = null)
-            } else if (state.isFinishingDictation || state.callOwnsAudio) {
+            } else if (!dependency(VoiceAvailability) || state.isFinishingDictation || state.callOwnsAudio) {
                 // A tap while the engine is still finalizing is almost always a double-tap on stop;
                 // restarting would race the pending teardown. A call owns the audio session while it lasts.
                 Reduced(state)
@@ -83,6 +85,7 @@ internal fun SessionFeature.reduceDictation(state: State, action: Action): Reduc
 }
 
 private fun SessionFeature.micPressBegan(state: State): Reduced<State, Action> {
+    if (!dependency(VoiceAvailability)) return Reduced(state)
     // A call owns the audio session while it lasts.
     if (state.isDictating || state.callOwnsAudio) return Reduced(state)
     var next = state

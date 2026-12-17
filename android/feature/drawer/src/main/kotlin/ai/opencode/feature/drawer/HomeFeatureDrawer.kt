@@ -1,5 +1,7 @@
 package ai.opencode.feature.drawer
 
+import ai.opencode.core.dependencies.VoiceAvailability
+import ai.opencode.core.dependencies.dependency
 import ai.opencode.core.experiments.ExperimentalFeatures
 import ai.opencode.core.log.CallTrigger
 import ai.opencode.core.dependencies.Clock
@@ -54,6 +56,7 @@ internal fun HomeFeature.reduceDrawer(state: State, action: Action): HomeReduced
         Action.SettingsTapped -> return Reduced(state.showingSettings())
 
         Action.DrawerCallTapped -> {
+            if (!dependency(VoiceAvailability)) return Reduced(state)
             if (!state.drawerShowsCallButton) return Reduced(state)
             if (state.connectionStatus == HomeConnectionFeature.State.ConnectionStatus.disconnected) return Reduced(state)
             // The screen on top's own call button: dictation yields first, and a pushed subagent
@@ -633,6 +636,7 @@ internal fun dropPin(state: State, id: String, pinnedIndex: Int?): State {
  */
 val HomeFeature.State.drawerOffersCall: Boolean
     get() {
+        if (!dependency(VoiceAvailability)) return false
         val detail = sessionDetail ?: return lastViewedOrNewestSession != null
         if (!detail.isVoiceAvailable) return false
         return detail.session != null || detail.draftProject != null || lastViewedOrNewestSession != null
