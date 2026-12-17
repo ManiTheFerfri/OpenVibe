@@ -1,10 +1,8 @@
 #!/usr/local/bin/node
-'use strict';
-
-const fs = require('node:fs');
-const net = require('node:net');
-const path = require('node:path');
-const { spawn } = require('node:child_process');
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
 
 const BRIDGE_DIR = process.env.OPENVIBE_BRIDGE_DIR || '/run/openvibe-bridge';
 const PID_FILE = path.join(BRIDGE_DIR, 'guest_root.pid');
@@ -55,11 +53,15 @@ const child = spawn(
 );
 
 let server = null;
+let lifelineStream = null;
 let shuttingDown = false;
 
 function shutdown(code) {
   if (shuttingDown) return;
   shuttingDown = true;
+  if (lifelineStream) {
+    try { lifelineStream.destroy(); } catch (_) {}
+  }
   if (server) {
     try { server.close(); } catch (_) {}
   }
@@ -69,7 +71,7 @@ function shutdown(code) {
     setTimeout(() => {
       try { child.kill('SIGKILL'); } catch (_) {}
       process.exit(code);
-    }, 300).unref();
+    }, 300);
     return;
   }
   process.exit(code);
@@ -81,11 +83,11 @@ process.on('SIGINT', () => shutdown(0));
 // Watch inherited Zone-1 lifeline pipe FD so JVM crash/kill terminates guest cleanly.
 try {
   fs.fstatSync(LIFELINE_FD);
-  const lifeline = fs.createReadStream(null, { fd: LIFELINE_FD, autoClose: false });
-  lifeline.on('end', () => shutdown(0));
-  lifeline.on('close', () => shutdown(0));
-  lifeline.on('error', () => shutdown(0));
-  lifeline.resume();
+  lifelineStream = fs.createReadStream('', { fd: LIFELINE_FD, autoClose: false });
+  lifelineStream.on('end', () => shutdown(0));
+  lifelineStream.on('close', () => shutdown(0));
+  lifelineStream.on('error', () => shutdown(0));
+  lifelineStream.resume();
 } catch (_) {
   // Lifeline FD not inherited (e.g., manual CLI diagnostic run).
 }

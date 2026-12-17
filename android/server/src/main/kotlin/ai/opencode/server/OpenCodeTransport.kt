@@ -2,8 +2,11 @@ package ai.opencode.server
 
 import ai.opencode.core.dependencies.DependencyKey
 import ai.opencode.server.DiagnosticsInstrumentation.recordingDiagnostics
+import android.os.Process
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import java.io.File
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -58,20 +61,42 @@ class OpenCodeTransport private constructor(
     val media: OkHttpClient get() = current().media
 
     companion object Key : DependencyKey<OpenCodeTransport> {
+        val embeddedSocketFactory: EmbeddedRoutingSocketFactory = EmbeddedRoutingSocketFactory()
+
+        fun bindAfUnixBridge(
+            socketFile: File,
+            targetHost: String = UnixBridgeTarget.DEFAULT_BRIDGE_HOST,
+            targetPort: Int = UnixBridgeTarget.DEFAULT_BRIDGE_PORT,
+            expectedUid: Int = Process.myUid(),
+        ) {
+            embeddedSocketFactory.bindLocalBridge(socketFile, targetHost, targetPort, expectedUid)
+            liveValue.reset()
+        }
+
+        fun clearAfUnixBridge() {
+            embeddedSocketFactory.clearLocalBridge()
+            liveValue.reset()
+        }
+
         override val liveValue: OpenCodeTransport by lazy { OpenCodeTransport(RotatingPools { pools(TransportSecurity.interceptor) }) }
 
         /**
          * Fresh pools (their own dispatcher and connection pool), each request first passing
-         * [guard].
+         * [guard], using [embeddedSocketFactory] and [Proxy.NO_PROXY] so synthetic `127.0.0.1:4096`
+         * traffic traverses `AF_UNIX` `opencode.sock`.
          */
         internal fun pools(guard: okhttp3.Interceptor?): Pools {
             // OkHttp caps calls per host at 5 by default; the event stream and a `/wait` long poll
             // hold two, and family fan-out needs more.
             val dispatcher = Dispatcher().apply { maxRequestsPerHost = maxRequests }
-            val base = OkHttpClient.Builder().dispatcher(dispatcher).apply {
-                // Before connecting, and again for every redirect hop.
-                if (guard != null) addInterceptor(guard).addNetworkInterceptor(guard)
-            }.build()
+            val base = OkHttpClient.Builder()
+                .dispatcher(dispatcher)
+                .socketFactory(embeddedSocketFactory)
+                .proxy(Proxy.NO_PROXY)
+                .apply {
+                    // Before connecting, and again for every redirect hop.
+                    if (guard != null) addInterceptor(guard).addNetworkInterceptor(guard)
+                }.build()
             // Requests feed the diagnostics timeline (inert while recording is off); the event
             // stream records its own connect/disconnect marks instead.
             val recorded = base.newBuilder().recordingDiagnostics().build()

@@ -282,6 +282,19 @@ data class OpenCodeServer(
     companion object {
         private val PAIRING_TOKEN = Regex("^[0-9]{10,}\\.[A-Za-z0-9_-]{20,}$")
 
+        const val EMBEDDED_DEFAULT_USERNAME = "opencode"
+
+        fun embeddedLocalServer(
+            password: String,
+            host: String = UnixBridgeTarget.DEFAULT_BRIDGE_HOST,
+            port: Int = UnixBridgeTarget.DEFAULT_BRIDGE_PORT,
+        ): OpenCodeServer = OpenCodeServer(
+            url = "http://$host:$port",
+            username = EMBEDDED_DEFAULT_USERNAME,
+            password = password,
+            name = "On-Device Linux Engine",
+        )
+
         /**
          * "http://100.64.0.3:4096": scheme, host and port, lowercased, with the scheme's default
          * port filled in, so two spellings of one address match.

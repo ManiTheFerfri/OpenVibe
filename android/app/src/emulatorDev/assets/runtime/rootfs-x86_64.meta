@@ -3,8 +3,8 @@
   "abi": "x86_64",
   "opencode_bundled_version": "2.5.1",
   "node_bundled_version": "24.24.0",
-  "uncompressed_bytes": 657333851,
+  "uncompressed_bytes": 657333936,
   "inode_count": 11467,
-  "compressed_sha256_hex": "85ab0d6610a39ee3553e0f817a3317cd5730ad300159cb067c9b0fec3b15b6e0",
+  "compressed_sha256_hex": "40dd98d59387b0bc496edd79287ef1eb0c56847f4ee00d690f43d28d6d6037ca",
   "shim_count": 27
 }
