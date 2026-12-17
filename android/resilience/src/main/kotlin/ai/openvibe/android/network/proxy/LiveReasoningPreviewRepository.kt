@@ -51,10 +51,15 @@ class LiveReasoningPreviewRepository(
                 pendingText.setLength(0)
                 lastEmitElapsedMs = 0L
             }
-            pendingText.append(delta)
-            if (pendingText.length > MAX_PREVIEW_CHARS) {
-                val trimCount = pendingText.length - MAX_PREVIEW_CHARS
-                pendingText.delete(0, trimCount)
+            if (delta.length >= MAX_PREVIEW_CHARS) {
+                pendingText.setLength(0)
+                pendingText.append(delta, delta.length - MAX_PREVIEW_CHARS, delta.length)
+            } else {
+                pendingText.append(delta)
+                if (pendingText.length > MAX_PREVIEW_CHARS) {
+                    val trimCount = pendingText.length - MAX_PREVIEW_CHARS
+                    pendingText.delete(0, trimCount)
+                }
             }
             val elapsed = now - lastEmitElapsedMs
             if (!forceFlush && lastEmitElapsedMs > 0L && elapsed < throttleIntervalMs) {

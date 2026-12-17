@@ -75,6 +75,7 @@ class NetworkResilienceCoordinator(
     private val localServerProvider: () -> OpenCodeServer? = { null },
     private val clock: MonotonicClock = SystemMonotonicClock(),
 ) {
+    private val stateLock = Any()
     private val _uiState = MutableStateFlow(NetworkResilienceUiSnapshot())
     val uiState: StateFlow<NetworkResilienceUiSnapshot> = _uiState.asStateFlow()
 
@@ -85,20 +86,24 @@ class NetworkResilienceCoordinator(
     private var networkAvailable: Boolean = true
 
     fun beginDispatchingTurn(projectUuid: String, turnUuid: String) {
-        lastFastForwardStage = -1
-        _uiState.value = NetworkResilienceUiSnapshot(
-            state = NetworkTurnResilienceState.DISPATCHING_ATTEMPT,
-            activeProjectUuid = projectUuid,
-            activeTurnUuid = turnUuid,
-            retryAttempt = 0,
-        )
+        synchronized(stateLock) {
+            lastFastForwardStage = -1
+            _uiState.value = NetworkResilienceUiSnapshot(
+                state = NetworkTurnResilienceState.DISPATCHING_ATTEMPT,
+                activeProjectUuid = projectUuid,
+                activeTurnUuid = turnUuid,
+                retryAttempt = 0,
+            )
+        }
     }
 
     fun markTurnSucceeded() {
-        lastFastForwardStage = -1
-        _uiState.value = NetworkResilienceUiSnapshot(
-            state = NetworkTurnResilienceState.NOMINAL_CONNECTED,
-        )
+        synchronized(stateLock) {
+            lastFastForwardStage = -1
+            _uiState.value = NetworkResilienceUiSnapshot(
+                state = NetworkTurnResilienceState.NOMINAL_CONNECTED,
+            )
+        }
     }
 
     /**
@@ -116,45 +121,82 @@ class NetworkResilienceCoordinator(
         val snapBytes = if (snapFile.isFile) snapFile.length() else 0L
         val warnLargeFreeze = snapshotSealer.isCumulativeStorageOverWarnThreshold()
 
-        if (fault.code == UpstreamFaultCode.CONTEXT_EXHAUSTED_DETECTED) {
-            val cur = _uiState.value
-            val updated = cur.copy(
-                state = NetworkTurnResilienceState.FROZEN_CONNECTION_LOST,
-                activeProjectUuid = projectUuid,
-                activeTurnUuid = turnUuid,
-                frozenSinceEpochMs = clock.currentTimeMillis(),
-                frozenSnapshotBytes = snapBytes,
-                lastErrorSummary = fault.message,
-                cumulativeFrozenBytesWarning = warnLargeFreeze,
-                contextExhaustedSessionId = cur.contextExhaustedSessionId ?: turnUuid,
-            )
-            _uiState.value = updated
-            return updated
-        }
+        synchronized(stateLock) {
+            if (fault.code == UpstreamFaultCode.CONTEXT_EXHAUSTED_DETECTED) {
+                val cur = _uiState.value
+                val updated = cur.copy(
+                    state = NetworkTurnResilienceState.FROZEN_CONNECTION_LOST,
+                    activeProjectUuid = projectUuid,
+                    activeTurnUuid = turnUuid,
+                    frozenSinceEpochMs = clock.currentTimeMillis(),
+                    frozenSnapshotBytes = snapBytes,
+                    lastErrorSummary = fault.message,
+                    cumulativeFrozenBytesWarning = warnLargeFreeze,
+                    contextExhaustedSessionId = cur.contextExhaustedSessionId ?: turnUuid,
+                )
+                _uiState.value = updated
+                return updated
+            }
 
-        if (fault.category == UpstreamFaultCategory.NON_RETRYABLE_TERMINAL_ERROR) {
-            val updated = _uiState.value.copy(
-                state = NetworkTurnResilienceState.ABORTED_BY_USER,
-                activeProjectUuid = projectUuid,
-                activeTurnUuid = turnUuid,
-                lastErrorSummary = fault.message,
-            )
-            _uiState.value = updated
-            return updated
-        }
+            if (fault.category == UpstreamFaultCategory.NON_RETRYABLE_TERMINAL_ERROR) {
+                val updated = _uiState.value.copy(
+                    state = NetworkTurnResilienceState.ABORTED_BY_USER,
+                    activeProjectUuid = projectUuid,
+                    activeTurnUuid = turnUuid,
+                    lastErrorSummary = fault.message,
+                )
+                _uiState.value = updated
+                return updated
+            }
 
-        val retryAfterSec = fault.retryAfterSeconds
-        if (retryAfterSec != null && retryAfterSec > FREEZE_RETRY_AFTER_THRESHOLD_SECONDS) {
-            val nowEpoch = clock.currentTimeMillis()
+            val retryAfterSec = fault.retryAfterSeconds
+            if (retryAfterSec != null && retryAfterSec > FREEZE_RETRY_AFTER_THRESHOLD_SECONDS) {
+                val nowEpoch = clock.currentTimeMillis()
+                val updated = NetworkResilienceUiSnapshot(
+                    state = NetworkTurnResilienceState.FROZEN_CONNECTION_LOST,
+                    activeProjectUuid = projectUuid,
+                    activeTurnUuid = turnUuid,
+                    retryAttempt = attemptIndex,
+                    nextRetryElapsedMs = 0L,
+                    retryNotBeforeEpochMs = nowEpoch + retryAfterSec * 1_000L,
+                    frozenSinceEpochMs = nowEpoch,
+                    frozenSnapshotBytes = snapBytes,
+                    lastErrorSummary = fault.message,
+                    isCaptivePortal = fault.code == UpstreamFaultCode.CAPTIVE_PORTAL_DETECTED,
+                    cumulativeFrozenBytesWarning = warnLargeFreeze,
+                )
+                _uiState.value = updated
+                return updated
+            }
+
+            if (attemptIndex > RETRY_DELAYS_SECONDS.size) {
+                val updated = NetworkResilienceUiSnapshot(
+                    state = NetworkTurnResilienceState.FROZEN_CONNECTION_LOST,
+                    activeProjectUuid = projectUuid,
+                    activeTurnUuid = turnUuid,
+                    retryAttempt = attemptIndex,
+                    frozenSinceEpochMs = clock.currentTimeMillis(),
+                    frozenSnapshotBytes = snapBytes,
+                    lastErrorSummary = fault.message,
+                    isCaptivePortal = fault.code == UpstreamFaultCode.CAPTIVE_PORTAL_DETECTED,
+                    cumulativeFrozenBytesWarning = warnLargeFreeze,
+                )
+                _uiState.value = updated
+                return updated
+            }
+
+            val serverDelayMs = if (nextRetryAtMsFromServer != null) {
+                (nextRetryAtMsFromServer - clock.currentTimeMillis()).coerceAtLeast(1_000L)
+            } else {
+                delaySecondsForStage(attemptIndex) * 1_000L
+            }
+            val deadlineElapsed = clock.elapsedRealtime() + serverDelayMs
             val updated = NetworkResilienceUiSnapshot(
-                state = NetworkTurnResilienceState.FROZEN_CONNECTION_LOST,
+                state = NetworkTurnResilienceState.WAITING_BACKOFF_TIMER,
                 activeProjectUuid = projectUuid,
                 activeTurnUuid = turnUuid,
                 retryAttempt = attemptIndex,
-                nextRetryElapsedMs = 0L,
-                retryNotBeforeEpochMs = nowEpoch + retryAfterSec * 1_000L,
-                frozenSinceEpochMs = nowEpoch,
-                frozenSnapshotBytes = snapBytes,
+                nextRetryElapsedMs = deadlineElapsed,
                 lastErrorSummary = fault.message,
                 isCaptivePortal = fault.code == UpstreamFaultCode.CAPTIVE_PORTAL_DETECTED,
                 cumulativeFrozenBytesWarning = warnLargeFreeze,
@@ -162,41 +204,6 @@ class NetworkResilienceCoordinator(
             _uiState.value = updated
             return updated
         }
-
-        if (attemptIndex > RETRY_DELAYS_SECONDS.size) {
-            val updated = NetworkResilienceUiSnapshot(
-                state = NetworkTurnResilienceState.FROZEN_CONNECTION_LOST,
-                activeProjectUuid = projectUuid,
-                activeTurnUuid = turnUuid,
-                retryAttempt = attemptIndex,
-                frozenSinceEpochMs = clock.currentTimeMillis(),
-                frozenSnapshotBytes = snapBytes,
-                lastErrorSummary = fault.message,
-                isCaptivePortal = fault.code == UpstreamFaultCode.CAPTIVE_PORTAL_DETECTED,
-                cumulativeFrozenBytesWarning = warnLargeFreeze,
-            )
-            _uiState.value = updated
-            return updated
-        }
-
-        val serverDelayMs = if (nextRetryAtMsFromServer != null) {
-            (nextRetryAtMsFromServer - clock.currentTimeMillis()).coerceAtLeast(1_000L)
-        } else {
-            delaySecondsForStage(attemptIndex) * 1_000L
-        }
-        val deadlineElapsed = clock.elapsedRealtime() + serverDelayMs
-        val updated = NetworkResilienceUiSnapshot(
-            state = NetworkTurnResilienceState.WAITING_BACKOFF_TIMER,
-            activeProjectUuid = projectUuid,
-            activeTurnUuid = turnUuid,
-            retryAttempt = attemptIndex,
-            nextRetryElapsedMs = deadlineElapsed,
-            lastErrorSummary = fault.message,
-            isCaptivePortal = fault.code == UpstreamFaultCode.CAPTIVE_PORTAL_DETECTED,
-            cumulativeFrozenBytesWarning = warnLargeFreeze,
-        )
-        _uiState.value = updated
-        return updated
     }
 
     /**
@@ -205,30 +212,32 @@ class NetworkResilienceCoordinator(
      * resume a frozen turn.
      */
     fun onNetworkRestored(): Boolean {
-        networkAvailable = true
-        val cur = _uiState.value
-        when (cur.state) {
-            NetworkTurnResilienceState.WAITING_BACKOFF_TIMER -> {
-                if (lastFastForwardStage == cur.retryAttempt) {
-                    // Already fast-forwarded once in this backoff stage; wait out monotonic deadline
-                    return false
+        synchronized(stateLock) {
+            networkAvailable = true
+            val cur = _uiState.value
+            when (cur.state) {
+                NetworkTurnResilienceState.WAITING_BACKOFF_TIMER -> {
+                    if (lastFastForwardStage == cur.retryAttempt) {
+                        // Already fast-forwarded once in this backoff stage; wait out monotonic deadline
+                        return false
+                    }
+                    lastFastForwardStage = cur.retryAttempt
+                    _uiState.value = cur.copy(
+                        state = NetworkTurnResilienceState.DISPATCHING_ATTEMPT,
+                        nextRetryElapsedMs = clock.elapsedRealtime(),
+                    )
+                    return true
                 }
-                lastFastForwardStage = cur.retryAttempt
-                _uiState.value = cur.copy(
-                    state = NetworkTurnResilienceState.DISPATCHING_ATTEMPT,
-                    nextRetryElapsedMs = clock.elapsedRealtime(),
-                )
-                return true
-            }
-            NetworkTurnResilienceState.FROZEN_CONNECTION_LOST -> {
-                val notBefore = cur.retryNotBeforeEpochMs
-                if (notBefore != null && clock.currentTimeMillis() < notBefore) {
-                    return false
+                NetworkTurnResilienceState.FROZEN_CONNECTION_LOST -> {
+                    val notBefore = cur.retryNotBeforeEpochMs
+                    if (notBefore != null && clock.currentTimeMillis() < notBefore) {
+                        return false
+                    }
+                    _uiState.value = cur.copy(state = NetworkTurnResilienceState.RESUMING_FROM_FREEZE)
+                    return true
                 }
-                _uiState.value = cur.copy(state = NetworkTurnResilienceState.RESUMING_FROM_FREEZE)
-                return true
+                else -> return false
             }
-            else -> return false
         }
     }
 
@@ -259,20 +268,24 @@ class NetworkResilienceCoordinator(
             throw CrossProviderFamilyResumeException(payload.providerProxySlug, expectedProxySlug)
         }
 
-        _uiState.value = _uiState.value.copy(
-            state = NetworkTurnResilienceState.RESUMING_FROM_FREEZE,
-            activeProjectUuid = projectUuid,
-            activeTurnUuid = turnUuid,
-            retryNotBeforeEpochMs = null,
-        )
+        synchronized(stateLock) {
+            _uiState.value = _uiState.value.copy(
+                state = NetworkTurnResilienceState.RESUMING_FROM_FREEZE,
+                activeProjectUuid = projectUuid,
+                activeTurnUuid = turnUuid,
+                retryNotBeforeEpochMs = null,
+            )
+        }
         payload
     }
 
     fun abortTurnByUser() {
-        lastFastForwardStage = -1
-        _uiState.value = NetworkResilienceUiSnapshot(
-            state = NetworkTurnResilienceState.ABORTED_BY_USER,
-        )
+        synchronized(stateLock) {
+            lastFastForwardStage = -1
+            _uiState.value = NetworkResilienceUiSnapshot(
+                state = NetworkTurnResilienceState.ABORTED_BY_USER,
+            )
+        }
     }
 
     /**
@@ -302,11 +315,13 @@ class NetworkResilienceCoordinator(
             projectDao?.setCachedSessionId(projectUuid, newSession.id)
             openCodeClient.sendDeliveredPrompt(server, newSession.id, summaryText, null)
 
-            _uiState.value = _uiState.value.copy(
-                state = NetworkTurnResilienceState.NOMINAL_CONNECTED,
-                contextExhaustedSessionId = null,
-                contextExhaustedModelId = null,
-            )
+            synchronized(stateLock) {
+                _uiState.value = _uiState.value.copy(
+                    state = NetworkTurnResilienceState.NOMINAL_CONNECTED,
+                    contextExhaustedSessionId = null,
+                    contextExhaustedModelId = null,
+                )
+            }
             newSession.id
         }
     }
@@ -399,10 +414,33 @@ class NetworkResilienceCoordinator(
                     .directory(dir)
                     .redirectErrorStream(true)
                     .start()
-                val text = proc.inputStream.bufferedReader().readText()
-                proc.waitFor(2, TimeUnit.SECONDS)
-                proc.destroyForcibly()
-                text.trim()
+                runCatching { proc.outputStream.close() }
+                val sb = StringBuilder()
+                val readerThread = Thread(
+                    {
+                        runCatching {
+                            proc.inputStream.bufferedReader().use { reader ->
+                                val buf = CharArray(1024)
+                                while (sb.length < 4_096) {
+                                    val n = reader.read(buf)
+                                    if (n < 0) break
+                                    val room = (4_096 - sb.length).coerceAtMost(n)
+                                    if (room > 0) sb.append(buf, 0, room)
+                                }
+                            }
+                        }
+                    },
+                    "openvibe-git-handover-reader",
+                ).apply {
+                    isDaemon = true
+                    start()
+                }
+                val finished = proc.waitFor(2, TimeUnit.SECONDS)
+                if (!finished) {
+                    proc.destroyForcibly()
+                }
+                readerThread.join(500L)
+                if (finished && proc.exitValue() == 0) sb.toString().trim() else ""
             }.getOrDefault("")
         }
     }

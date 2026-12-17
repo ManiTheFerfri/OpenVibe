@@ -181,4 +181,28 @@ class M12NetworkResilienceTests {
         assertTrue(sentHandoverText!!.contains("sess-old-99"))
         assertTrue(sentHandoverText!!.contains("Implement auth filter"))
     }
+
+    @Test
+    fun flappingNetworkAllowsAtMostOneFastForwardPerStageAndReasoningCapsHugeChunks() {
+        val root = tempDir.newFolder("m12_flap")
+        val clock = TestMonotonicClock()
+        val repo = LiveReasoningPreviewRepository(clock = clock)
+        assertTrue(repo.appendReasoningDelta("t1", 0, "X".repeat(12_000)))
+        assertEquals(LiveReasoningPreviewRepository.MAX_PREVIEW_CHARS, repo.preview.value.previewText.length)
+
+        val sealer = FrozenRequestSnapshotSealer(root, InMemoryTestCipherBackend())
+        val coord = NetworkResilienceCoordinator(root, sealer, newPrefs(root, ApiProfile.ZEN_FREE_TIER), clock = clock)
+        val fault = ClassifiedFault(
+            category = UpstreamFaultCategory.RETRYABLE_TRANSIENT_FAULT,
+            code = UpstreamFaultCode.TRANSIENT_HTTP_OR_IO,
+            httpStatus = 429,
+            message = "429 rate limited",
+        )
+        coord.onRetryScheduledOrFault("p1", "t1", fault, attemptIndex = 1)
+        assertTrue("First connectivity regain in stage 1 fast-forwards", coord.onNetworkRestored())
+        coord.onRetryScheduledOrFault("p1", "t1", fault, attemptIndex = 1)
+        assertFalse("Second flapping regain in stage 1 must NOT amplify", coord.onNetworkRestored())
+        coord.onRetryScheduledOrFault("p1", "t1", fault, attemptIndex = 2)
+        assertTrue("Stage 2 resets hysteresis and permits 1 fast-forward", coord.onNetworkRestored())
+    }
 }
