@@ -12,6 +12,9 @@ dependencies {
     api(project(":feature:session"))
     api(project(":feature:settings"))
     api(project(":feature:system"))
+    implementation(project(":workspace"))
+    implementation(project(":engine"))
+    implementation(project(":recovery"))
     // Report a Problem.
     implementation(project(":devtools"))
 }
@@ -21,4 +24,6 @@ dependencies {
     implementation(libs.androidx.navigation3.ui)
     // Real Bitmap/Canvas/ImageDecoder pixels for the ported ProjectIcon rendering tests.
     testImplementation(libs.robolectric)
+    testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(project(":resilience"))
 }

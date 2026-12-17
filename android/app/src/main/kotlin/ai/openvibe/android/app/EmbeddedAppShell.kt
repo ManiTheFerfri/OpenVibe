@@ -10,12 +10,14 @@ import ai.opencode.feature.drawer.HomeView
 import ai.opencode.feature.media.MediaView
 import ai.opencode.server.OpenCodeServer
 import ai.openvibe.android.core.database.OpenVibeCoreDatabase
+import ai.openvibe.android.core.database.WorkspaceLockState
 import ai.openvibe.android.engine.ipc.GuestPortScanner
 import ai.openvibe.android.engine.runtime.EngineLifecycleRepository
 import ai.openvibe.android.engine.runtime.EngineLifecycleSnapshot
 import ai.openvibe.android.engine.runtime.EngineRuntimeState
 import ai.openvibe.android.engine.runtime.ProotCommandSpecificationBuilder
 import ai.openvibe.android.engine.service.EngineForegroundService
+import ai.openvibe.android.feature.drawer.editor.ManualCodeEditorScreen
 import ai.openvibe.android.feature.media.preview.LocalWebPreviewSheet
 import ai.openvibe.android.feature.media.terminal.AnsiVt100RingBufferParser
 import ai.openvibe.android.feature.media.terminal.VirtualizedTerminalCanvas
@@ -155,8 +157,20 @@ fun EmbeddedWorkspaceShell(
                 }
             },
             codeDiffsContent = {
-                Box(Modifier.fillMaxSize().padding(16.dp).testTag("openvibe_code_diffs_pane")) {
-                    Text("Code & Diffs")
+                Box(Modifier.fillMaxSize().testTag("openvibe_code_diffs_pane")) {
+                    ManualCodeEditorScreen(
+                        openTabs = emptyList(),
+                        activeTabPath = null,
+                        lockState = WorkspaceLockState.UNLOCKED_USER_EDITABLE,
+                        onSelectTab = {},
+                        onCloseTab = {},
+                        onContentChanged = { _, _ -> },
+                        onSaveTab = {},
+                        onFontSizeChanged = { _, _ -> },
+                        onPauseAndEdit = {},
+                        onResumeAgent = {},
+                        onAbortAndUnlock = {},
+                    )
                 }
             },
             terminalContent = {
