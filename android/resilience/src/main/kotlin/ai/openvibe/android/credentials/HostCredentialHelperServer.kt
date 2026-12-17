@@ -1,5 +1,8 @@
 package ai.openvibe.android.credentials
 
+import ai.opencode.core.dependencies.AppContext
+import ai.opencode.core.dependencies.DependencyKey
+import ai.opencode.core.dependencies.dependency
 import ai.openvibe.android.core.time.MonotonicClock
 import ai.openvibe.android.core.time.SystemMonotonicClock
 import ai.openvibe.android.network.proxy.CustomEndpointSsrfGuard
@@ -464,7 +467,20 @@ class HostCredentialHelperServer(
         val decision: CompletableDeferred<Boolean>,
     )
 
-    companion object {
+    companion object Key : DependencyKey<HostCredentialHelperServer> {
+        override val liveValue: HostCredentialHelperServer by lazy {
+            HostCredentialHelperServer(
+                filesDir = dependency(AppContext).filesDir,
+                catalogStore = dependency(CredentialVaultCatalogStore),
+            )
+        }
+        override val testValue: HostCredentialHelperServer by lazy {
+            HostCredentialHelperServer(
+                filesDir = File(System.getProperty("java.io.tmpdir"), "openvibe-test-broker"),
+                catalogStore = dependency(CredentialVaultCatalogStore),
+            )
+        }
+
         const val OP_ACQUIRE_GIT_PROXY_GRANT = "ACQUIRE_GIT_PROXY_GRANT"
         const val PROXY_USERNAME = "x-openvibe-git"
         const val PROXY_TOKEN_PREFIX = "ovgit_"

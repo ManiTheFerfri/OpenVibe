@@ -250,6 +250,9 @@ class M15GitSshBrokerTests {
             client.newCall(afterRevokeReq).execute().use { resp ->
                 assertEquals(401, resp.code)
             }
+            gitProxy.stop()
+            val restartedPort = gitProxy.startListening(preferredPort = 0)
+            assertTrue(restartedPort > 0)
         } finally {
             gitProxy.stop()
             broker.stop()

@@ -72,6 +72,10 @@ class M15CredentialsVaultUiTests {
         val uiSerialized = uiState.toString()
         assertFalse(uiSerialized.contains("ghp_legacySecretToken987"))
         assertFalse(uiSerialized.contains("PRIVATE KEY"))
+
+        // Oversized binary file in legacy_creds_pending_import/ must be skipped cleanly
+        File(pendingDir, "oversized.bin").writeBytes(ByteArray((LegacyCredentialImportController.MAX_LEGACY_FILE_BYTES + 1).toInt()))
+        assertEquals(0, LegacyCredentialImportController.scanPendingFiles(pendingDir).size)
     }
 
     private class PureKotlinTestCipherBackend : VaultCipherBackend {

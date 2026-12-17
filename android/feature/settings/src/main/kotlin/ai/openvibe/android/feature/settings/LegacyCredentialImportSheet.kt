@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.URI
+import java.nio.file.Files
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.interfaces.ECPrivateKey
@@ -64,25 +65,34 @@ data class LegacyImportOutcome(
  */
 object LegacyCredentialImportController {
     const val LEGACY_IMPORT_SUBDIR = "security/legacy_creds_pending_import"
+    const val MAX_LEGACY_FILE_BYTES: Long = 256L * 1024L
 
     fun legacyPendingDir(filesDir: File): File = File(filesDir, LEGACY_IMPORT_SUBDIR)
 
     fun scanPendingFiles(pendingDir: File): List<PendingLegacyCredentialFile> {
-        if (!pendingDir.isDirectory) return emptyList()
+        if (!pendingDir.isDirectory || Files.isSymbolicLink(pendingDir.toPath())) return emptyList()
         val rootCanon = pendingDir.canonicalPath
+        val prefix = rootCanon + File.separator
         return pendingDir.walkTopDown()
-            .filter { it.isFile }
-            .sortedBy { it.absolutePath }
-            .map { file ->
-                val rel = file.canonicalPath.removePrefix(rootCanon).trimStart(File.separatorChar, '/')
+            .onEnter { dir -> !Files.isSymbolicLink(dir.toPath()) }
+            .filter { !Files.isSymbolicLink(it.toPath()) && it.isFile && it.length() in 0L..MAX_LEGACY_FILE_BYTES }
+            .mapNotNull { file ->
+                val canon = runCatching { file.canonicalPath }.getOrNull() ?: return@mapNotNull null
+                if (!canon.startsWith(prefix)) return@mapNotNull null
+                canon to file
+            }
+            .sortedBy { it.first }
+            .map { (canon, file) ->
+                val rel = canon.removePrefix(prefix).replace('\\', '/')
                 val bytes = file.readBytes()
                 val sha = sha256Hex(bytes)
                 val kind = classifyFile(file.name, bytes)
+                bytes.fill(0)
                 PendingLegacyCredentialFile(
                     file = file,
                     relativePath = rel,
                     kind = kind,
-                    sizeBytes = bytes.size.toLong(),
+                    sizeBytes = canon.let { file.length() },
                     sha256Hex = sha,
                 )
             }
@@ -94,79 +104,88 @@ object LegacyCredentialImportController {
         catalogStore: CredentialVaultCatalogStore,
         vault: EncryptedCredentialsVault,
     ): Result<LegacyImportOutcome> = runCatching {
-        require(pending.file.isFile) { "Legacy file missing: ${pending.relativePath}" }
+        require(!Files.isSymbolicLink(pending.file.toPath()) && pending.file.isFile) {
+            "Legacy file missing or unsafe symlink: ${pending.relativePath}"
+        }
+        require(pending.file.length() <= MAX_LEGACY_FILE_BYTES) {
+            "Legacy file exceeds $MAX_LEGACY_FILE_BYTES bytes: ${pending.relativePath}"
+        }
         val bytes = pending.file.readBytes()
-        val actualSha = sha256Hex(bytes)
-        require(actualSha == pending.sha256Hex) {
-            "SHA-256 mismatch before legacy import for ${pending.relativePath}"
-        }
+        try {
+            val actualSha = sha256Hex(bytes)
+            require(actualSha == pending.sha256Hex) {
+                "SHA-256 mismatch before legacy import for ${pending.relativePath}"
+            }
 
-        var importedGit = 0
-        var importedSsh = 0
-        when (pending.kind) {
-            LegacyCredentialFileKind.GIT_CREDENTIALS -> {
-                val lines = bytes.toString(Charsets.UTF_8).lines()
-                for (rawLine in lines) {
-                    val line = rawLine.trim()
-                    if (line.isEmpty() || line.startsWith("#")) continue
-                    val uri = runCatching { URI(line) }.getOrNull() ?: continue
-                    val host = uri.host ?: continue
-                    val userInfo = uri.rawUserInfo ?: continue
-                    val colon = userInfo.indexOf(':')
-                    if (colon <= 0) continue
-                    val user = java.net.URLDecoder.decode(userInfo.substring(0, colon), "UTF-8")
-                    val token = java.net.URLDecoder.decode(userInfo.substring(colon + 1), "UTF-8").toCharArray()
-                    val rec = catalogStore.saveGitHttpsCredential(
-                        label = "Imported ($host)",
-                        username = user,
-                        rawPat = token,
-                        allowedHosts = setOf(host),
-                    )
-                    // Verify vault round-trip before deleting source file
-                    val readBack = vault.getSecret(EncryptedCredentialsVault.credGitHttpsSlot(rec.credId))
-                    require(!readBack.isNullOrEmpty()) {
-                        "Vault round-trip verification failed for ${rec.credId}"
+            var importedGit = 0
+            var importedSsh = 0
+            when (pending.kind) {
+                LegacyCredentialFileKind.GIT_CREDENTIALS -> {
+                    val lines = bytes.toString(Charsets.UTF_8).lines()
+                    for (rawLine in lines) {
+                        val line = rawLine.trim()
+                        if (line.isEmpty() || line.startsWith("#")) continue
+                        val uri = runCatching { URI(line) }.getOrNull() ?: continue
+                        val host = uri.host ?: continue
+                        val userInfo = uri.rawUserInfo ?: continue
+                        val colon = userInfo.indexOf(':')
+                        if (colon <= 0) continue
+                        val user = java.net.URLDecoder.decode(userInfo.substring(0, colon), "UTF-8")
+                        val token = java.net.URLDecoder.decode(userInfo.substring(colon + 1), "UTF-8").toCharArray()
+                        val rec = catalogStore.saveGitHttpsCredential(
+                            label = "Imported ($host)",
+                            username = user,
+                            rawPat = token,
+                            allowedHosts = setOf(host),
+                        )
+                        // Verify vault round-trip before deleting source file
+                        val readBack = vault.getSecret(EncryptedCredentialsVault.credGitHttpsSlot(rec.credId))
+                        require(!readBack.isNullOrEmpty()) {
+                            "Vault round-trip verification failed for ${rec.credId}"
+                        }
+                        importedGit++
                     }
-                    importedGit++
+                    require(importedGit > 0) { "No valid HTTPS entries found in ${pending.relativePath}" }
                 }
-                require(importedGit > 0) { "No valid HTTPS entries found in ${pending.relativePath}" }
+
+                LegacyCredentialFileKind.SSH_PRIVATE_KEY -> {
+                    val pem = bytes.toString(Charsets.UTF_8)
+                    val pkcs8Bytes = decodePkcs8Pem(pem)
+                        ?: throw IllegalArgumentException("Legacy SSH key must be PKCS#8 ECDSA P-256 PEM")
+                    val kf = KeyFactory.getInstance("EC")
+                    val priv = kf.generatePrivate(PKCS8EncodedKeySpec(pkcs8Bytes)) as? ECPrivateKey
+                        ?: throw IllegalArgumentException("Only ECDSA P-256 keys can be imported")
+                    val ecPub = derivePublicKeyIfPossible(priv)
+                        ?: throw IllegalArgumentException("Unable to derive P-256 public point from legacy private key")
+                    val rec = catalogStore.storeSshP256KeyBytes(
+                        label = "Imported (${pending.file.name})",
+                        ecPublicKey = ecPub,
+                        pkcs8PrivateKeyBytes = pkcs8Bytes,
+                        allowedHosts = setOf("github.com"),
+                    )
+                    val readBack = vault.getSecretBytes(EncryptedCredentialsVault.credSshPrivkeySlot(rec.credId))
+                    require(readBack != null && readBack.isNotEmpty()) {
+                        "Vault SSH round-trip verification failed for ${rec.credId}"
+                    }
+                    readBack.fill(0)
+                    importedSsh++
+                }
+
+                LegacyCredentialFileKind.OTHER_UNSUPPORTED -> {
+                    throw IllegalArgumentException("Unsupported legacy credential format: ${pending.relativePath}")
+                }
             }
 
-            LegacyCredentialFileKind.SSH_PRIVATE_KEY -> {
-                val pem = bytes.toString(Charsets.UTF_8)
-                val pkcs8Bytes = decodePkcs8Pem(pem)
-                    ?: throw IllegalArgumentException("Legacy SSH key must be PKCS#8 ECDSA P-256 PEM")
-                val kf = KeyFactory.getInstance("EC")
-                val priv = kf.generatePrivate(PKCS8EncodedKeySpec(pkcs8Bytes)) as? ECPrivateKey
-                    ?: throw IllegalArgumentException("Only ECDSA P-256 keys can be imported")
-                val ecPub = derivePublicKeyIfPossible(priv)
-                    ?: throw IllegalArgumentException("Unable to derive P-256 public point from legacy private key")
-                val rec = catalogStore.storeSshP256KeyBytes(
-                    label = "Imported (${pending.file.name})",
-                    ecPublicKey = ecPub,
-                    pkcs8PrivateKeyBytes = pkcs8Bytes,
-                    allowedHosts = setOf("github.com"),
-                )
-                val readBack = vault.getSecretBytes(EncryptedCredentialsVault.credSshPrivkeySlot(rec.credId))
-                require(readBack != null && readBack.isNotEmpty()) {
-                    "Vault SSH round-trip verification failed for ${rec.credId}"
-                }
-                readBack.fill(0)
-                importedSsh++
-            }
-
-            LegacyCredentialFileKind.OTHER_UNSUPPORTED -> {
-                throw IllegalArgumentException("Unsupported legacy credential format: ${pending.relativePath}")
-            }
+            val deleted = secureDelete(pending.file)
+            LegacyImportOutcome(
+                importedGitCreds = importedGit,
+                importedSshKeys = importedSsh,
+                verifiedSha256Hex = actualSha,
+                securelyDeleted = deleted,
+            )
+        } finally {
+            bytes.fill(0)
         }
-
-        val deleted = secureDelete(pending.file)
-        LegacyImportOutcome(
-            importedGitCreds = importedGit,
-            importedSshKeys = importedSsh,
-            verifiedSha256Hex = actualSha,
-            securelyDeleted = deleted,
-        )
     }
 
     fun secureDelete(file: File): Boolean {

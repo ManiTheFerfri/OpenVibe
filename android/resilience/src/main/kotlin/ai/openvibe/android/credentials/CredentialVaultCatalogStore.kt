@@ -1,5 +1,8 @@
 package ai.openvibe.android.credentials
 
+import ai.opencode.core.dependencies.AppContext
+import ai.opencode.core.dependencies.DependencyKey
+import ai.opencode.core.dependencies.dependency
 import ai.openvibe.android.core.io.AtomicFilePersistence
 import ai.openvibe.android.core.security.EncryptedCredentialsVault
 import ai.openvibe.android.core.time.MonotonicClock
@@ -238,7 +241,20 @@ class CredentialVaultCatalogStore(
         _catalog.value = snapshot
     }
 
-    companion object {
+    companion object Key : DependencyKey<CredentialVaultCatalogStore> {
+        override val liveValue: CredentialVaultCatalogStore by lazy {
+            CredentialVaultCatalogStore(
+                catalogFile = File(dependency(AppContext).filesDir, "security/cred_catalog.json"),
+                vault = dependency(EncryptedCredentialsVault),
+            )
+        }
+        override val testValue: CredentialVaultCatalogStore by lazy {
+            CredentialVaultCatalogStore(
+                catalogFile = File(System.getProperty("java.io.tmpdir"), "openvibe-test-cred-catalog.json"),
+                vault = dependency(EncryptedCredentialsVault),
+            )
+        }
+
         fun normalizeHost(rawHost: String): String {
             var h = rawHost.trim().lowercase(Locale.US)
             h = h.removePrefix("https://").removePrefix("http://")

@@ -1,5 +1,8 @@
 package ai.openvibe.android.credentials
 
+import ai.opencode.core.dependencies.AppContext
+import ai.opencode.core.dependencies.DependencyKey
+import ai.opencode.core.dependencies.dependency
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
@@ -191,7 +194,22 @@ class SshAgentBridgeServer(
         }
     }
 
-    companion object {
+    companion object Key : DependencyKey<SshAgentBridgeServer> {
+        override val liveValue: SshAgentBridgeServer by lazy {
+            SshAgentBridgeServer(
+                filesDir = dependency(AppContext).filesDir,
+                catalogStore = dependency(CredentialVaultCatalogStore),
+                credentialHelperServer = dependency(HostCredentialHelperServer),
+            )
+        }
+        override val testValue: SshAgentBridgeServer by lazy {
+            SshAgentBridgeServer(
+                filesDir = File(System.getProperty("java.io.tmpdir"), "openvibe-test-ssh"),
+                catalogStore = dependency(CredentialVaultCatalogStore),
+                credentialHelperServer = dependency(HostCredentialHelperServer),
+            )
+        }
+
         const val SSH_AGENT_FAILURE: Byte = 5
         const val SSH_AGENT_SUCCESS: Byte = 6
         const val SSH_AGENTC_REQUEST_IDENTITIES: Byte = 11

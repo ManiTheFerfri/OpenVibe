@@ -43,7 +43,18 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import ai.openvibe.android.core.security.EncryptedCredentialsVault
+import ai.openvibe.android.credentials.CredentialVaultCatalogStore
+import ai.openvibe.android.credentials.HostCredentialHelperServer
+import ai.openvibe.android.feature.settings.CredentialsVaultScreen
+import ai.openvibe.android.feature.settings.CredentialsVaultUiState
+import ai.openvibe.android.feature.settings.LegacyCredentialImportController
+import ai.openvibe.android.feature.settings.LegacyCredentialImportSheet
+import ai.openvibe.android.feature.settings.PendingLegacyCredentialFile
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -57,10 +68,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
@@ -74,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.ui.NavDisplay
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Every Settings store page composables take (pages, not list rows, may hold a store). */
 typealias SettingsStore = StoreOf<SettingsFeature.State, SettingsFeature.Action>
@@ -138,6 +153,7 @@ private fun SettingsPageContent(store: SettingsStore, page: SettingsPage) {
         SettingsPage.Sessions -> SessionsSettingsView(store)
         SettingsPage.Connections -> ConnectionsSettingsView(store)
         SettingsPage.AddProvider -> AddProviderSettingsView(store)
+        SettingsPage.CredentialsVault -> CredentialsVaultSettingsRoute(store)
         SettingsPage.Models -> ModelVisibilitySettingsView(store)
         is SettingsPage.ModelProvider -> ModelVisibilityProviderView(store, page.providerID)
         SettingsPage.Voice -> VoiceSettingsView(store)
@@ -282,6 +298,10 @@ private fun SettingsRootPage(store: SettingsStore) {
                 SettingsRow(stringResource(R.string.settings_sessions_title), "bubble.left.fill", SettingsTint.Blue, modifier = returnFocus.on(SettingsPage.Sessions)) { push(SettingsPage.Sessions) }
                 SettingsDivider(inset = true)
                 SettingsRow(stringResource(R.string.settings_connections_title), "key.fill", SettingsTint.Orange, modifier = returnFocus.on(SettingsPage.Connections)) { push(SettingsPage.Connections) }
+                SettingsDivider(inset = true)
+                SettingsRow("Credentials Vault", "lock.shield.fill", SettingsTint.Orange, modifier = returnFocus.on(SettingsPage.CredentialsVault)) {
+                    push(SettingsPage.CredentialsVault)
+                }
                 if (ExperimentalFeature.hideModels.isActive(hideModels)) {
                     SettingsDivider(inset = true)
                     SettingsRow(stringResource(R.string.settings_models_title), "cpu", SettingsTint.Teal, modifier = returnFocus.on(SettingsPage.Models)) { push(SettingsPage.Models) }
@@ -371,5 +391,125 @@ private const val SETTINGS_RETURN_FOCUS_HOLD_MS = 1_000L
 internal fun LazyListScope.footerOnly(key: Any, content: @Composable ColumnScope.() -> Unit) {
     item(key = key) {
         androidx.compose.foundation.layout.Column(Modifier.padding(horizontal = 32.dp, vertical = 8.dp), content = content)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CredentialsVaultSettingsRoute(store: SettingsStore) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val vault = remember { dependency(EncryptedCredentialsVault) }
+    val catalogStore = remember { dependency(CredentialVaultCatalogStore) }
+    val brokerServer = remember { dependency(HostCredentialHelperServer) }
+
+    val catalog by catalogStore.catalog.collectAsState()
+    val activeGrantsCount by brokerServer.activeGrantsCount.collectAsState()
+    val vaultHealth by vault.healthState.collectAsState()
+    val pendingDir = remember(context) { LegacyCredentialImportController.legacyPendingDir(context.filesDir) }
+    var pendingFiles by remember {
+        mutableStateOf<List<PendingLegacyCredentialFile>>(emptyList())
+    }
+    var showLegacySheet by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(pendingDir) {
+        pendingFiles = LegacyCredentialImportController.scanPendingFiles(pendingDir)
+    }
+
+    val uiState = CredentialsVaultUiState.fromCatalog(
+        snapshot = catalog,
+        brokerServer = brokerServer,
+        activeGrantsCount = activeGrantsCount,
+        vaultHealth = vaultHealth,
+        legacyPendingFilesCount = pendingFiles.size,
+        statusMessage = statusMessage,
+    )
+
+    CredentialsVaultScreen(
+        uiState = uiState,
+        onSaveGitPat = { label, username, hosts, rawPat ->
+            scope.launch {
+                runCatching {
+                    catalogStore.saveGitHttpsCredential(
+                        label = label,
+                        username = username,
+                        rawPat = rawPat,
+                        allowedHosts = hosts,
+                    )
+                }.onSuccess {
+                    statusMessage = "Saved PAT for ${it.allowedHosts.joinToString()}"
+                }.onFailure { err ->
+                    statusMessage = err.message ?: "Failed to save PAT"
+                }
+            }
+        },
+        onDeleteGitCred = { credId ->
+            scope.launch {
+                catalogStore.removeGitCredential(credId)
+                brokerServer.revokeAllGrants()
+                statusMessage = "Deleted PAT and revoked grants"
+            }
+        },
+        onGenerateSshP256 = { label, hosts ->
+            scope.launch {
+                runCatching {
+                    catalogStore.generateSshP256Credential(label = label, allowedHosts = hosts)
+                }.onSuccess {
+                    statusMessage = "Generated ECDSA P-256 key (${it.publicKeyFingerprintSha256})"
+                }.onFailure { err ->
+                    statusMessage = err.message ?: "SSH key generation failed"
+                }
+            }
+        },
+        onDeleteSshCred = { credId ->
+            scope.launch {
+                catalogStore.removeSshCredential(credId)
+                brokerServer.revokeAllGrants()
+                statusMessage = "Deleted SSH key and revoked grants"
+            }
+        },
+        onCopySshPublicKey = { line ->
+            val cm = context.getSystemService(ClipboardManager::class.java)
+            cm?.setPrimaryClip(ClipData.newPlainText("OpenVibe SSH Public Key", line))
+            statusMessage = "Public SSH key copied"
+        },
+        onRevokeAllGrants = {
+            brokerServer.revokeAllGrants()
+            statusMessage = "All active Git & SSH grants revoked"
+        },
+        onOpenLegacyImport = {
+            pendingFiles = LegacyCredentialImportController.scanPendingFiles(pendingDir)
+            showLegacySheet = true
+        },
+        onBack = { store.send(SettingsFeature.Action.BackTapped) },
+    )
+
+    if (showLegacySheet) {
+        ModalBottomSheet(onDismissRequest = { showLegacySheet = false }) {
+            LegacyCredentialImportSheet(
+                pendingFiles = pendingFiles,
+                onImportAndWipe = { pending ->
+                    scope.launch {
+                        LegacyCredentialImportController.importAndSecureDelete(
+                            pending = pending,
+                            catalogStore = catalogStore,
+                            vault = vault,
+                        ).onSuccess { outcome ->
+                            pendingFiles = LegacyCredentialImportController.scanPendingFiles(pendingDir)
+                            statusMessage = "Imported ${outcome.importedGitCreds} PAT / ${outcome.importedSshKeys} SSH key safely"
+                        }.onFailure { err ->
+                            statusMessage = err.message ?: "Legacy import failed"
+                        }
+                    }
+                },
+                onDiscardAndWipe = { pending ->
+                    LegacyCredentialImportController.secureDelete(pending.file)
+                    pendingFiles = LegacyCredentialImportController.scanPendingFiles(pendingDir)
+                    statusMessage = "Securely wiped ${pending.relativePath}"
+                },
+                onDismiss = { showLegacySheet = false },
+            )
+        }
     }
 }

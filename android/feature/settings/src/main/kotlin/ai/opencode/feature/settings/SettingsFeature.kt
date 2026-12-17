@@ -44,6 +44,8 @@ sealed interface SettingsPage {
     data object Connections : SettingsPage
     /** Settings › Connections › Add Provider. */
     data object AddProvider : SettingsPage
+    /** Settings › Zone-1 Credentials Vault (Git HTTPS PATs, SSH ECDSA P-256, Legacy Import). */
+    data object CredentialsVault : SettingsPage
     /** Settings › Models (experimental `hideModels`). */
     data object Models : SettingsPage
     /** Settings › Models › one provider (`ModelVisibilityProviderView`). */

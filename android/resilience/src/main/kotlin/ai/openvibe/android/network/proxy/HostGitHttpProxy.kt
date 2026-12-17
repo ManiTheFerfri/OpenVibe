@@ -1,5 +1,7 @@
 package ai.openvibe.android.network.proxy
 
+import ai.opencode.core.dependencies.DependencyKey
+import ai.opencode.core.dependencies.dependency
 import ai.openvibe.android.core.security.EncryptedCredentialsVault
 import ai.openvibe.android.credentials.CredentialVaultCatalogStore
 import ai.openvibe.android.credentials.HostCredentialHelperServer
@@ -58,19 +60,26 @@ class HostGitHttpProxy(
     private val _listeningPort = MutableStateFlow<Int?>(null)
     val listeningPort: StateFlow<Int?> = _listeningPort.asStateFlow()
 
-    private val upstreamClient: OkHttpClient by lazy {
-        val builder = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
-            .writeTimeout(120, TimeUnit.SECONDS)
-            .followRedirects(false)
-        if (!allowCleartextForTests) {
-            builder.connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+    @Volatile
+    private var upstreamClientRef: OkHttpClient? = null
+
+    private fun getOrCreateUpstreamClient(): OkHttpClient {
+        upstreamClientRef?.let { return it }
+        return synchronized(this) {
+            upstreamClientRef?.let { return@synchronized it }
+            val builder = OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(120, TimeUnit.SECONDS)
+                .writeTimeout(120, TimeUnit.SECONDS)
+                .followRedirects(false)
+            if (!allowCleartextForTests) {
+                builder.connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+            }
+            if (!bypassSsrfForTests) {
+                builder.dns(ssrfGuard.asOkHttpDns(allowLanOptIn = false))
+            }
+            builder.build().also { upstreamClientRef = it }
         }
-        if (!bypassSsrfForTests) {
-            builder.dns(ssrfGuard.asOkHttpDns(allowLanOptIn = false))
-        }
-        builder.build()
     }
 
     fun startListening(preferredPort: Int = DEFAULT_GIT_PROXY_PORT): Int {
@@ -119,6 +128,11 @@ class HostGitHttpProxy(
             acceptThread = null
             workerPool?.shutdownNow()
             workerPool = null
+            upstreamClientRef?.let { client ->
+                runCatching { client.dispatcher.executorService.shutdown() }
+                runCatching { client.connectionPool.evictAll() }
+            }
+            upstreamClientRef = null
         }
     }
 
@@ -235,7 +249,7 @@ class HostGitHttpProxy(
                     reqBuilder.header(k, v)
                 }
 
-                upstreamClient.newCall(reqBuilder.build()).execute().use { resp ->
+                getOrCreateUpstreamClient().newCall(reqBuilder.build()).execute().use { resp ->
                     val statusCode = resp.code
                     val statusMsg = resp.message.ifBlank { "OK" }
                     val respHeaders = StringBuilder()
@@ -371,7 +385,22 @@ class HostGitHttpProxy(
         output.flush()
     }
 
-    companion object {
+    companion object Key : DependencyKey<HostGitHttpProxy> {
+        override val liveValue: HostGitHttpProxy by lazy {
+            HostGitHttpProxy(
+                credentialHelperServer = dependency(HostCredentialHelperServer),
+                catalogStore = dependency(CredentialVaultCatalogStore),
+                credentialsVault = dependency(EncryptedCredentialsVault),
+            )
+        }
+        override val testValue: HostGitHttpProxy by lazy {
+            HostGitHttpProxy(
+                credentialHelperServer = dependency(HostCredentialHelperServer),
+                catalogStore = dependency(CredentialVaultCatalogStore),
+                credentialsVault = dependency(EncryptedCredentialsVault),
+            )
+        }
+
         const val DEFAULT_GIT_PROXY_PORT: Int = 4099
         private const val STREAM_CHUNK_BYTES: Int = 16 * 1024
         private val CRLF = byteArrayOf('\r'.code.toByte(), '\n'.code.toByte())
