@@ -24,7 +24,10 @@ data class UnixBridgeTarget(
         if (port != targetPort || host.isNullOrBlank()) return false
         val normalized = host.lowercase()
         val expected = targetHost.lowercase()
-        return normalized == expected || (expected == DEFAULT_BRIDGE_HOST && normalized == "localhost")
+        return normalized == expected || (
+            expected == DEFAULT_BRIDGE_HOST &&
+                (normalized == "localhost" || normalized == "::1" || normalized == "0:0:0:0:0:0:0:1")
+            )
     }
 
     companion object {
@@ -247,7 +250,8 @@ internal class RoutingBridgeSocket(
             unixPeer = null
         }
         if (peerToClose != null) {
-            peerToClose.close()
+            runCatching { peerToClose.close() }
+            runCatching { fallbackTcpSocket.close() }
         } else {
             fallbackTcpSocket.close()
         }

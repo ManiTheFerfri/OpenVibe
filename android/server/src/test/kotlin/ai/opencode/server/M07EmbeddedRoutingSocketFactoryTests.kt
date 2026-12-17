@@ -79,6 +79,10 @@ class M07EmbeddedRoutingSocketFactoryTests {
             assertTrue(read.contains("200 OK"))
             assertTrue(capturedOut.toString(StandardCharsets.UTF_8.name()).contains("/api/info"))
         }
+
+        // Also match IPv6 ::1 loopback cleanly for default bridge host
+        assertTrue(matchingFactory.currentBridgeTarget()!!.matches("::1", 4096))
+        assertTrue(matchingFactory.currentBridgeTarget()!!.matches("0:0:0:0:0:0:0:1", 4096))
     }
 
     @Test

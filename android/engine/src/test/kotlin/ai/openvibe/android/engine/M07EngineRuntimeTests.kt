@@ -225,14 +225,14 @@ class M07EngineRuntimeTests {
             """.trimIndent(),
         )
 
-        val signaledPids = mutableListOf<Int>()
+        val signaledPids = mutableListOf<Pair<Int, Int>>()
         val supervisor = ProcessTreeSupervisor(
             filesDir = filesDir,
             clock = TestMonotonicClock(),
             procRootDir = procMock,
             selfPidProvider = { myPid },
             selfUidProvider = { 10123 },
-            signalSender = { pid, _ -> signaledPids.add(pid) },
+            signalSender = { pid, sig -> signaledPids.add(pid to sig) },
         )
 
         val parsed = supervisor.readProcStat(zombieProotPid)
@@ -242,8 +242,9 @@ class M07EngineRuntimeTests {
         assertEquals(888888L, parsed.starttime)
 
         supervisor.sweepOrphanedGuestProcesses()
-        assertFalse("TC-35: Self JVM PID must NEVER be signaled", signaledPids.contains(myPid))
-        assertFalse("Reused PID with wrong starttime/cmdline must not be signaled", signaledPids.contains(reusedOtherAppPid))
-        assertEquals(listOf(zombieProotPid), signaledPids)
+        assertFalse("TC-35: Self JVM PID must NEVER be signaled", signaledPids.any { it.first == myPid })
+        assertFalse("Reused PID with wrong starttime/cmdline must not be signaled", signaledPids.any { it.first == reusedOtherAppPid })
+        assertTrue(signaledPids.any { it.first == zombieProotPid && it.second == android.system.OsConstants.SIGTERM })
+        assertTrue(signaledPids.any { it.first == zombieProotPid && it.second == android.system.OsConstants.SIGKILL })
     }
 }

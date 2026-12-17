@@ -291,6 +291,7 @@ class ProcessTreeSupervisor(
             records.putIfAbsent(payload.pid, TrackedPidRecord(payload.pid, start, "guest_root"))
         }
 
+        val signaled = ArrayList<Pair<Int, Long>>()
         for ((pid, rec) in records) {
             if (pid <= 1 || pid == myPid) {
                 // Hard TC-35 invariant: never signal self PID or init
@@ -305,9 +306,30 @@ class ProcessTreeSupervisor(
             if (!isGuestCommandLine(pid)) {
                 continue
             }
-            runCatching { signalSender(pid, OsConstants.SIGTERM) }
+            runCatching {
+                signalSender(pid, OsConstants.SIGTERM)
+                signaled += pid to currentStat.starttime
+            }
+        }
+        if (signaled.isNotEmpty()) {
+            for (attempt in 0 until 8) {
+                val stillAlive = signaled.any { (pid, start) ->
+                    val st = readProcStat(pid)
+                    st != null && st.starttime == start && isGuestCommandLine(pid)
+                }
+                if (!stillAlive) break
+                Thread.sleep(50L)
+            }
+            for ((pid, start) in signaled) {
+                if (pid <= 1 || pid == myPid) continue
+                val st = readProcStat(pid) ?: continue
+                if (st.starttime == start && isGuestCommandLine(pid)) {
+                    runCatching { signalSender(pid, OsConstants.SIGKILL) }
+                }
+            }
         }
         treeFile.delete()
+        guestPidFile.delete()
     }
 
     fun readProcStat(pid: Int): ProcStatInfo? {
