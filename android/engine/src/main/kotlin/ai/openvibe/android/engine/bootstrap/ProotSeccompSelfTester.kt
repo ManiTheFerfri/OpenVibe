@@ -288,12 +288,16 @@ object DefaultProotProcessExecutor : ProotProcessExecutor {
         val process = pb.start()
         val output = StringBuilder()
         val readerThread = Thread {
-            process.inputStream.bufferedReader().use { r ->
-                val buf = CharArray(4096)
-                while (true) {
-                    val n = r.read(buf)
-                    if (n < 0) break
-                    output.append(buf, 0, n)
+            runCatching {
+                process.inputStream.bufferedReader().use { r ->
+                    val buf = CharArray(4096)
+                    while (true) {
+                        val n = r.read(buf)
+                        if (n < 0) break
+                        synchronized(output) {
+                            output.append(buf, 0, n)
+                        }
+                    }
                 }
             }
         }.apply {
@@ -304,9 +308,11 @@ object DefaultProotProcessExecutor : ProotProcessExecutor {
         if (!finished) {
             process.destroyForcibly()
             readerThread.join(500)
-            return ProotCommandResult(exitCode = -1, output = output.toString(), timedOut = true)
+            val snapshot = synchronized(output) { output.toString() }
+            return ProotCommandResult(exitCode = -1, output = snapshot, timedOut = true)
         }
         readerThread.join(500)
-        return ProotCommandResult(exitCode = process.exitValue(), output = output.toString(), timedOut = false)
+        val snapshot = synchronized(output) { output.toString() }
+        return ProotCommandResult(exitCode = process.exitValue(), output = snapshot, timedOut = false)
     }
 }
