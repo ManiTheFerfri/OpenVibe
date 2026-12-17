@@ -105,17 +105,19 @@ class PersistedLockStore(
         val encoded = json.encodeToString(PersistedLockStateRecord.serializer(), record)
         AtomicFilePersistence.writeBytesBlocking(activeLockFile, encoded.toByteArray(Charsets.UTF_8))
 
-        lockDao?.upsertLock(
-            ActiveWorkspaceLockEntity(
-                projectUuid = projectUuid,
-                turnUuid = turnUuid,
-                lockState = persistedState,
-                lockOwner = owner,
-                acquiredAtEpochMs = nowEpoch,
-                bootId = bootId,
-                prePauseMerklePathNullable = prePauseMerklePath,
-            ),
-        )
+        if (projectUuid != UPDATE_LEASE_PROJECT_KEY) {
+            lockDao?.upsertLock(
+                ActiveWorkspaceLockEntity(
+                    projectUuid = projectUuid,
+                    turnUuid = turnUuid,
+                    lockState = persistedState,
+                    lockOwner = owner,
+                    acquiredAtEpochMs = nowEpoch,
+                    bootId = bootId,
+                    prePauseMerklePathNullable = prePauseMerklePath,
+                ),
+            )
+        }
         return record
     }
 

@@ -66,6 +66,12 @@ class EngineForegroundService : Service() {
             return START_NOT_STICKY
         }
 
+        if (intent?.action == EngineControlBridge.ACTION_RUN_POST_UPDATE_MIGRATION) {
+            serviceScope.launch(Dispatchers.IO) {
+                runCatching { EngineControlBridge.postUpdateMigrationHandler?.invoke() }
+            }
+        }
+
         if (observeJob == null) {
             startLifecycleObservation(controller)
         }

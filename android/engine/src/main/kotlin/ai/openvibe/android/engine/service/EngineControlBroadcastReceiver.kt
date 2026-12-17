@@ -19,11 +19,16 @@ interface EngineControlCommandHandler {
 }
 
 object EngineControlBridge {
+    const val ACTION_RUN_POST_UPDATE_MIGRATION: String = "ai.openvibe.android.action.RUN_POST_UPDATE_MIGRATION"
+
     @Volatile
     var lifecycleRepository: EngineLifecycleRepository? = null
 
     @Volatile
     var commandHandler: EngineControlCommandHandler? = null
+
+    @Volatile
+    var postUpdateMigrationHandler: (suspend () -> Unit)? = null
 
     @Volatile
     var ignoredStaleIntentsCount: Int = 0
@@ -36,6 +41,7 @@ object EngineControlBridge {
     fun resetForTest() {
         ignoredStaleIntentsCount = 0
         lastHandledAction = null
+        postUpdateMigrationHandler = null
     }
 }
 

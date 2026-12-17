@@ -1,0 +1,144 @@
+name: OpenVibe Release & Signed Update Manifest
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel (stable | beta | nightly)
+        required: true
+        default: beta
+        type: choice
+        options:
+          - stable
+          - beta
+          - nightly
+      rootfs_migration_mode:
+        description: Rootfs migration mode
+        required: true
+        default: NONE_APK_ONLY
+        type: choice
+        options:
+          - NONE_APK_ONLY
+          - FULL_ROOTFS_PRESERVE_USER_DATA
+      rootfs_schema_version:
+        description: Monotonic rootfs schema version
+        required: true
+        default: '1'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK & Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare signing key & release metadata
+        id: meta
+        env:
+          RELEASE_ECDSA_PRIVKEY: ${{ secrets.OPENVIBE_RELEASE_ECDSA_P256_PRIVKEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_ECDSA_PRIVKEY:-}" ]; then
+            echo "OPENVIBE_RELEASE_ECDSA_P256_PRIVKEY secret is required" >&2
+            exit 1
+          fi
+          printf '%s\n' "$RELEASE_ECDSA_PRIVKEY" > /tmp/release_ecdsa_p256.pem
+          chmod 600 /tmp/release_ecdsa_p256.pem
+          openssl ec -in /tmp/release_ecdsa_p256.pem -pubout -out /tmp/release_ecdsa_p256_pub.pem
+          PUBKEY_B64=$(openssl ec -pubin -in /tmp/release_ecdsa_p256_pub.pem -outform DER | base64 -w0)
+          echo "OPENVIBE_UPDATE_PUBKEY_B64=$PUBKEY_B64" >> "$GITHUB_ENV"
+
+          CHANNEL="${{ github.event.inputs.channel || 'stable' }}"
+          TAG="${GITHUB_REF_NAME}"
+          if [ "$CHANNEL" = "beta" ]; then
+            TAG="beta-latest"
+          elif [ "$CHANNEL" = "nightly" ]; then
+            TAG="nightly-latest"
+          fi
+          VERSION_CODE="${{ github.run_number }}"
+          VERSION_NAME="${GITHUB_REF_NAME#v}"
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Build, verify 16-KB ELF alignment, and lint arm64 release APK
+        working-directory: android
+        env:
+          OC_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          OC_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+        run: |
+          ./gradlew :app:assembleArm64Release :app:verify16KbElfAlignment :app:lintArm64Release --no-daemon
+
+      - name: Package APK & sign ECDSA P-256 manifest.json.sig
+        id: pkg
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          APK_SRC=$(find android/app/build/outputs/apk/arm64/release -name '*.apk' | head -n 1)
+          APK_NAME="openvibe-${{ steps.meta.outputs.version_name }}-arm64-v8a.apk"
+          cp "$APK_SRC" "dist/$APK_NAME"
+
+          SIZE_BYTES=$(stat -c %s "dist/$APK_NAME")
+          SHA256_HEX=$(sha256sum "dist/$APK_NAME" | awk '{print $1}')
+          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.tag }}/$APK_NAME"
+
+          python3 - <<PY
+          import json
+          manifest = {
+              "schema_version": 3,
+              "key_id": "openvibe-release-ecdsa-p256-v1",
+              "key_rotation_certificate_nullable": None,
+              "revoked_key_ids": [],
+              "channel": "${{ steps.meta.outputs.channel }}",
+              "version_code": int("${{ steps.meta.outputs.version_code }}"),
+              "version_name": "${{ steps.meta.outputs.version_name }}",
+              "rootfs_schema_version": int("${{ github.event.inputs.rootfs_schema_version || '1' }}"),
+              "rootfs_migration_mode": "${{ github.event.inputs.rootfs_migration_mode || 'NONE_APK_ONLY' }}",
+              "min_supported_android_sdk": 33,
+              "is_critical_security_update": False,
+              "kill_switch_features": [],
+              "changelog_en": "OpenVibe release ${{ steps.meta.outputs.version_name }}",
+              "changelog_fa": "انتشار نسخه ${{ steps.meta.outputs.version_name }} OpenVibe",
+              "artifacts": {
+                  "arm64-v8a": {
+                      "download_url": "$DOWNLOAD_URL",
+                      "size_bytes": $SIZE_BYTES,
+                      "sha256_hex": "$SHA256_HEX",
+                      "uncompressed_rootfs_bytes": 0
+                  }
+              }
+          }
+          with open("dist/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, separators=(",", ":"))
+          PY
+
+          openssl dgst -sha256 -sign /tmp/release_ecdsa_p256.pem -out dist/manifest.json.sig dist/manifest.json
+          openssl dgst -sha256 -verify /tmp/release_ecdsa_p256_pub.pem -signature dist/manifest.json.sig dist/manifest.json
+          rm -f /tmp/release_ecdsa_p256.pem /tmp/release_ecdsa_p256_pub.pem
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload signed release assets to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.channel != 'stable' }}
+          files: |
+            dist/${{ steps.pkg.outputs.apk_name }}
+            dist/manifest.json
+            dist/manifest.json.sig
