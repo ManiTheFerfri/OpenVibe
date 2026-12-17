@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="openvibe_channel_live_name">تله‌متری اجرای OpenVibe</string>
+    <string name="openvibe_channel_live_desc">پیشرفت زنده عامل، زمان‌سنج و کنترل‌های توقف فوری</string>
+    <string name="openvibe_channel_alerts_name">هشدارهای مهم OpenVibe</string>
+    <string name="openvibe_channel_alerts_desc">توقف ناگهانی وظیفه، حلقه خطا و اعلان‌های به‌روزرسانی</string>
+    <string name="openvibe_notif_public_active">OpenVibe • وظیفه کدنویسی فعال است</string>
+    <string name="openvibe_notif_fgs_blocked_title">اجرای OpenVibe متوقف شد</string>
+    <string name="openvibe_notif_fgs_blocked_body">محدودیت باتری سیستم مانع اجرا شد — برای ادامه لمس کنید</string>
+    <string name="openvibe_action_halt">توقف فوری</string>
+    <string name="openvibe_action_retry_now">تلاش مجدد</string>
+    <string name="openvibe_action_abort_unlock">لغو و باز کردن قفل</string>
+    <string name="openvibe_action_approve_once">تأیید یک‌بار</string>
+    <string name="openvibe_action_reject">رد</string>
+    <string name="openvibe_action_shutdown">خاموش کردن موتور</string>
+</resources>

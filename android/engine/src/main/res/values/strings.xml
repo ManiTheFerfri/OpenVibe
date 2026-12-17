@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="openvibe_channel_live_name">OpenVibe Runtime Telemetry</string>
+    <string name="openvibe_channel_live_desc">Persistent agent progress, chronometer, and turn halt controls</string>
+    <string name="openvibe_channel_alerts_name">OpenVibe Critical Alerts</string>
+    <string name="openvibe_channel_alerts_desc">Interrupted turns, crash-loop notices, and update confirmations</string>
+    <string name="openvibe_notif_public_active">OpenVibe • Coding task active</string>
+    <string name="openvibe_notif_fgs_blocked_title">OpenVibe task interrupted</string>
+    <string name="openvibe_notif_fgs_blocked_body">Background service blocked by system battery limits — Tap to resume</string>
+    <string name="openvibe_action_halt">Stop / Halt</string>
+    <string name="openvibe_action_retry_now">Retry Now</string>
+    <string name="openvibe_action_abort_unlock">Abort &amp; Unlock</string>
+    <string name="openvibe_action_approve_once">Approve Once</string>
+    <string name="openvibe_action_reject">Reject</string>
+    <string name="openvibe_action_shutdown">Shut Down Engine</string>
+</resources>
