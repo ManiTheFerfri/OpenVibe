@@ -166,7 +166,13 @@ class PreFlushToolWalRecorder(
                     skipReason = "secret_file_excluded"
                     continue
                 }
-                val source = File(workspaceRoot, relNormalized).canonicalFile
+                val rawCandidate = File(workspaceRoot, relNormalized)
+                if (java.nio.file.Files.isSymbolicLink(rawCandidate.toPath())) {
+                    backupCreated = false
+                    skipReason = "symlink_excluded"
+                    continue
+                }
+                val source = rawCandidate.canonicalFile
                 if (!source.path.startsWith(workspacePrefix) || !source.isFile) {
                     continue
                 }

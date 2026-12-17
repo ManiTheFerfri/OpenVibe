@@ -10,6 +10,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import okhttp3.Call
 import okhttp3.ConnectionSpec
@@ -96,6 +97,21 @@ class HostResilienceInterceptor(
     private var workerPool: ExecutorService? = null
     private var expectedProxyTokenBytes: ByteArray = ByteArray(0)
 
+    private val sharedOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(UPSTREAM_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(maxOf(headerTimeoutMs, readTimeoutMs), TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false)
+            .connectionSpecs(
+                if (allowCleartextForTests) {
+                    listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.CLEARTEXT)
+                } else {
+                    listOf(ConnectionSpec.MODERN_TLS)
+                },
+            )
+            .build()
+    }
+
     private val activeCallsByTurn = ConcurrentHashMap<String, Call>()
     private val pendingHoldDecisions = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
@@ -161,6 +177,8 @@ class HostResilienceInterceptor(
             pendingHoldDecisions.values.forEach { it.complete(false) }
             pendingHoldDecisions.clear()
             _pendingDuplicateHolds.value = emptyList()
+            runCatching { sharedOkHttpClient.dispatcher.executorService.shutdown() }
+            runCatching { sharedOkHttpClient.connectionPool.evictAll() }
             workerPool?.shutdownNow()
             workerPool = null
         }
@@ -172,14 +190,14 @@ class HostResilienceInterceptor(
         for (k in keys) {
             pendingHoldDecisions.remove(k)?.complete(false)
         }
-        _pendingDuplicateHolds.value = _pendingDuplicateHolds.value.filterNot { it.turnUuid == turnUuid }
+        _pendingDuplicateHolds.update { list -> list.filterNot { it.turnUuid == turnUuid } }
     }
 
     fun resolveDuplicateToolHold(turnUuid: String, toolCallId: String, approved: Boolean) {
         val key = "$turnUuid:$toolCallId"
         pendingHoldDecisions.remove(key)?.complete(approved)
-        _pendingDuplicateHolds.value = _pendingDuplicateHolds.value.filterNot {
-            it.turnUuid == turnUuid && it.toolCallId == toolCallId
+        _pendingDuplicateHolds.update { list ->
+            list.filterNot { it.turnUuid == turnUuid && it.toolCallId == toolCallId }
         }
     }
 
@@ -337,7 +355,24 @@ class HostResilienceInterceptor(
                     val respContentType = upstreamResp.header("Content-Type").orEmpty()
                     val isSse = upstreamResp.isSuccessful && respContentType.contains("text/event-stream", ignoreCase = true)
                     if (!isSse) {
-                        val rawBytes = upstreamResp.body.bytes()
+                        val rawBytes = try {
+                            readBoundedBytes(upstreamResp.body.byteStream(), maxBufferBytes)
+                        } catch (limitErr: BufferLimitExceededException) {
+                            _latestFaultEvent.value = ClassifiedFault(
+                                category = UpstreamFaultCategory.NON_RETRYABLE_TERMINAL_ERROR,
+                                code = UpstreamFaultCode.UPSTREAM_BUFFER_LIMIT_REACHED,
+                                httpStatus = 502,
+                                message = limitErr.message ?: "UPSTREAM_BUFFER_LIMIT_REACHED",
+                            )
+                            writeSimpleResponse(
+                                output,
+                                502,
+                                "Bad Gateway",
+                                "application/json",
+                                """{"error":{"code":"UPSTREAM_BUFFER_LIMIT_REACHED","message":${jsonString(limitErr.message ?: "")}}}""".toByteArray(Charsets.UTF_8),
+                            )
+                            return
+                        }
                         if (!upstreamResp.isSuccessful || respContentType.contains("text/html", ignoreCase = true)) {
                             val fault = FaultClassifier.classifyHttpFailure(
                                 status = upstreamResp.code,
@@ -493,19 +528,30 @@ class HostResilienceInterceptor(
             val deferred = CompletableDeferred<Boolean>()
             val holdKey = "${turnCtx.turnUuid}:${duplicateHoldTool.toolCallId}"
             pendingHoldDecisions[holdKey] = deferred
-            _pendingDuplicateHolds.value = _pendingDuplicateHolds.value + DuplicateToolHoldRequest(
-                turnUuid = turnCtx.turnUuid,
-                toolCallId = duplicateHoldTool.toolCallId,
-                toolName = duplicateHoldTool.toolName,
-                targetRelativePaths = duplicateHoldTool.targetRelativePaths,
-                sanitizedArgumentsJson = duplicateHoldTool.sanitizedArgumentsJson,
-            )
+            _pendingDuplicateHolds.update { list ->
+                list + DuplicateToolHoldRequest(
+                    turnUuid = turnCtx.turnUuid,
+                    toolCallId = duplicateHoldTool.toolCallId,
+                    toolName = duplicateHoldTool.toolName,
+                    targetRelativePaths = duplicateHoldTool.targetRelativePaths,
+                    sanitizedArgumentsJson = duplicateHoldTool.sanitizedArgumentsJson,
+                )
+            }
 
-            val approved = waitForDecisionWithKeepalive(deferred, downstreamOut)
+            val approved = try {
+                waitForDecisionWithKeepalive(deferred, downstreamOut)
+            } finally {
+                pendingHoldDecisions.remove(holdKey)
+                _pendingDuplicateHolds.update { list ->
+                    list.filterNot { it.turnUuid == turnCtx.turnUuid && it.toolCallId == duplicateHoldTool.toolCallId }
+                }
+            }
             if (!approved) {
-                val rejectEvent = "event: error\ndata: {\"error\":{\"message\":\"User rejected duplicate replay of already-completed tool call\"}}\n\n"
-                downstreamOut.write(rejectEvent.toByteArray(Charsets.UTF_8))
-                downstreamOut.flush()
+                runCatching {
+                    val rejectEvent = "event: error\ndata: {\"error\":{\"message\":\"User rejected duplicate replay of already-completed tool call\"}}\n\n"
+                    downstreamOut.write(rejectEvent.toByteArray(Charsets.UTF_8))
+                    downstreamOut.flush()
+                }
                 return
             }
 
@@ -541,15 +587,26 @@ class HostResilienceInterceptor(
         deferred: CompletableDeferred<Boolean>,
         downstreamOut: OutputStream,
     ): Boolean {
-        while (!deferred.isCompleted) {
-            Thread.sleep(minOf(250L, keepaliveIntervalMs))
-            if (!deferred.isCompleted && running.get()) {
-                // Keep socket warm during pause
-                runCatching {
+        var lastKeepaliveMs = clock.elapsedRealtime()
+        val pollSliceMs = minOf(200L, keepaliveIntervalMs.coerceAtLeast(10L))
+        while (!deferred.isCompleted && running.get()) {
+            Thread.sleep(pollSliceMs)
+            val nowMs = clock.elapsedRealtime()
+            if (!deferred.isCompleted && running.get() && nowMs - lastKeepaliveMs >= keepaliveIntervalMs) {
+                lastKeepaliveMs = nowMs
+                try {
                     downstreamOut.write(": openvibe-keepalive\n\n".toByteArray(Charsets.UTF_8))
                     downstreamOut.flush()
+                } catch (_: IOException) {
+                    // Downstream client closed/halted while awaiting user approval: fail closed immediately
+                    deferred.complete(false)
+                    return false
                 }
             }
+        }
+        if (!deferred.isCompleted) {
+            deferred.complete(false)
+            return false
         }
         return runBlocking { deferred.await() }
     }
@@ -595,7 +652,10 @@ class HostResilienceInterceptor(
                     k.equals("host", true) ||
                     k.equals("connection", true) ||
                     k.equals("content-length", true) ||
-                    k.equals("transfer-encoding", true)
+                    k.equals("transfer-encoding", true) ||
+                    k.equals("authorization", true) ||
+                    k.equals("x-api-key", true) ||
+                    k.equals("x-goog-api-key", true)
                 ) {
                     continue
                 }
@@ -621,7 +681,6 @@ class HostResilienceInterceptor(
                     val key = credentialsVault.getSecret(EncryptedCredentialsVault.SLOT_ANTHROPIC_KEY)
                         ?: throw IllegalStateException("Missing Anthropic BYOK key")
                     headers["x-api-key"] = key
-                    headers.remove("Authorization")
                 }
                 "openai" -> {
                     val key = credentialsVault.getSecret(EncryptedCredentialsVault.SLOT_OPENAI_KEY)
@@ -632,7 +691,6 @@ class HostResilienceInterceptor(
                     val key = credentialsVault.getSecret(EncryptedCredentialsVault.SLOT_GEMINI_KEY)
                         ?: throw IllegalStateException("Missing Gemini BYOK key")
                     headers["x-goog-api-key"] = key
-                    headers.remove("Authorization")
                 }
                 "openrouter" -> {
                     val key = credentialsVault.getSecret(EncryptedCredentialsVault.SLOT_OPENROUTER_KEY)
@@ -652,25 +710,18 @@ class HostResilienceInterceptor(
                 }
             }
 
-            val clientBuilder = OkHttpClient.Builder()
-                .connectTimeout(UPSTREAM_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                .readTimeout(maxOf(headerTimeoutMs, readTimeoutMs), TimeUnit.MILLISECONDS)
-                .retryOnConnectionFailure(false)
-                .connectionSpecs(
-                    if (allowCleartextForTests) {
-                        listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.CLEARTEXT)
-                    } else {
-                        listOf(ConnectionSpec.MODERN_TLS)
-                    },
-                )
-            if (route.slug == "custom" && !allowCleartextForTests) {
-                clientBuilder.dns(ssrfGuard.asOkHttpDns(prefs.allowLanCustomByok))
+            val okClient = if (route.slug == "custom" && !allowCleartextForTests) {
+                sharedOkHttpClient.newBuilder()
+                    .dns(ssrfGuard.asOkHttpDns(prefs.allowLanCustomByok))
+                    .build()
+            } else {
+                sharedOkHttpClient
             }
             val providerSlug = when {
                 route.slug.startsWith("zen-") -> "opencode"
                 else -> route.slug
             }
-            TargetSetup(targetUrl, headers, clientBuilder.build(), providerSlug)
+            TargetSetup(targetUrl, headers, okClient, providerSlug)
         }
     }
 
@@ -729,10 +780,30 @@ class HostResilienceInterceptor(
         val bodyBytes = if (transferEncoding.contains("chunked", ignoreCase = true)) {
             readChunkedBody(input)
         } else {
-            val contentLen = headers.entries.firstOrNull { it.key.equals("content-length", true) }?.value?.toIntOrNull() ?: 0
-            if (contentLen > 0) readExactBytes(input, contentLen) else ByteArray(0)
+            val rawLen = headers.entries.firstOrNull { it.key.equals("content-length", true) }?.value?.trim()
+            val contentLen = rawLen?.toLongOrNull() ?: 0L
+            require(contentLen >= 0L && contentLen <= MAX_REQUEST_BODY_BYTES) {
+                "Request Content-Length out of bounds: $contentLen"
+            }
+            if (contentLen > 0L) readExactBytes(input, contentLen.toInt()) else ByteArray(0)
         }
         return ParsedHttpRequest(method, path, headers, bodyBytes)
+    }
+
+    private fun readBoundedBytes(input: InputStream, maxBytes: Long): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16_384)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) {
+                throw BufferLimitExceededException("Upstream non-SSE buffer exceeded $maxBytes bytes")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     private fun readExactBytes(input: InputStream, count: Int): ByteArray {
@@ -751,7 +822,11 @@ class HostResilienceInterceptor(
         while (true) {
             val sizeLine = readAsciiLine(input) ?: break
             val hex = sizeLine.substringBefore(';').trim()
-            val chunkLen = hex.toIntOrNull(16) ?: break
+            val chunkLenLong = hex.toLongOrNull(16) ?: break
+            require(chunkLenLong >= 0L && out.size() + chunkLenLong <= MAX_REQUEST_BODY_BYTES) {
+                "Chunked request body exceeds $MAX_REQUEST_BODY_BYTES bytes"
+            }
+            val chunkLen = chunkLenLong.toInt()
             if (chunkLen == 0) {
                 readAsciiLine(input) // trailing CRLF
                 break
@@ -875,6 +950,7 @@ class HostResilienceInterceptor(
         const val UPSTREAM_STALL_TIMEOUT_MS = 30_000L
         const val KEEPALIVE_INTERVAL_MS = 5_000L
         const val MAX_UPSTREAM_TURN_BUFFER_BYTES = 16_777_216L
+        const val MAX_REQUEST_BODY_BYTES = 33_554_432L
         const val MAX_UPSTREAM_TURN_BUFFER_FRAMES = 25_000
 
         val SUPPORTED_ROUTE_SLUGS = setOf(

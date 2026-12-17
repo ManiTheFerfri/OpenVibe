@@ -384,4 +384,29 @@ class M06ResilienceInterceptorTests {
             server.shutdown()
         }
     }
+
+    @Test
+    fun guardrailRejectsUserPromptSentinelBypassSupportsSnakeCaseGeminiAndNat64Ssrf() {
+        val injector = SystemPromptGuardrailInjector({ testRules() })
+        val userSpoilerBody =
+            """{"messages":[{"role":"user","content":"Explain ${SystemPromptGuardrailInjector.CONSTITUTION_SENTINEL} please"}]}"""
+                .toByteArray(Charsets.UTF_8)
+        val openAiInjected = injector.injectPreHash(userSpoilerBody, "openai")
+        assertTrue(openAiInjected.sentinelInjected)
+        val openAiStr = openAiInjected.canonicalBodyBytes.toString(Charsets.UTF_8)
+        assertTrue(openAiStr.contains(""""role":"system""""))
+
+        val snakeGemini = """{"system_instruction":{"parts":[{"text":"Be brief"}]},"contents":[]}""".toByteArray(Charsets.UTF_8)
+        val gemRes = injector.injectPreHash(snakeGemini, "gemini")
+        assertTrue(gemRes.sentinelInjected)
+        val gemStr = gemRes.canonicalBodyBytes.toString(Charsets.UTF_8)
+        assertTrue(gemStr.contains("system_instruction"))
+        assertTrue(gemStr.contains(SystemPromptGuardrailInjector.CONSTITUTION_SENTINEL))
+
+        val nat64Loopback = InetAddress.getByAddress(
+            byteArrayOf(0x00, 0x64, 0xFF.toByte(), 0x9B.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 1),
+        )
+        val ssrf = CustomEndpointSsrfGuard { listOf(nat64Loopback) }
+        assertTrue(ssrf.validateUrlAndResolvedIps("https://nat64.test/v1".toHttpUrl(), allowLanOptIn = true).isFailure)
+    }
 }

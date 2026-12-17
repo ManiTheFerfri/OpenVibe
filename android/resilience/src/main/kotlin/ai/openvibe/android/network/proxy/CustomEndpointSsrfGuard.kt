@@ -67,10 +67,10 @@ class CustomEndpointSsrfGuard(
             throw SecurityException("Blocked non-routable/loopback/link-local IP: ${address.hostAddress}")
         }
         val raw = address.address
-        // Inspect IPv4 or IPv4-mapped IPv6 (::ffff:a.b.c.d)
+        // Inspect IPv4, IPv4-mapped IPv6 (::ffff:a.b.c.d), IPv4-compatible IPv6 (::a.b.c.d), or NAT64 (64:ff9b::/96)
         val ipv4Bytes: ByteArray? = when {
             address is Inet4Address -> raw
-            address is Inet6Address && isIpv4MappedIpv6(raw) -> raw.copyOfRange(12, 16)
+            address is Inet6Address && isEmbeddedIpv4Address(raw) -> raw.copyOfRange(12, 16)
             else -> null
         }
         if (ipv4Bytes != null) {
@@ -106,11 +106,19 @@ class CustomEndpointSsrfGuard(
         }
     }
 
-    private fun isIpv4MappedIpv6(bytes: ByteArray): Boolean {
+    private fun isEmbeddedIpv4Address(bytes: ByteArray): Boolean {
         if (bytes.size != 16) return false
-        for (i in 0 until 10) {
-            if (bytes[i] != 0.toByte()) return false
+        val isAllZeroPrefix = (0 until 10).all { bytes[it] == 0.toByte() }
+        if (isAllZeroPrefix) {
+            val isMapped = bytes[10] == 0xFF.toByte() && bytes[11] == 0xFF.toByte()
+            val isCompat = bytes[10] == 0.toByte() && bytes[11] == 0.toByte()
+            if (isMapped || isCompat) return true
         }
-        return bytes[10] == 0xFF.toByte() && bytes[11] == 0xFF.toByte()
+        // NAT64 well-known prefix 64:ff9b::/96 (00 64 FF 9B followed by 8 zero bytes)
+        return bytes[0] == 0x00.toByte() &&
+            bytes[1] == 0x64.toByte() &&
+            bytes[2] == 0xFF.toByte() &&
+            bytes[3] == 0x9B.toByte() &&
+            (4 until 12).all { bytes[it] == 0.toByte() }
     }
 }

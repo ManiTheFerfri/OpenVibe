@@ -56,13 +56,13 @@ class SystemPromptGuardrailInjector(
         }
         val rules = loadVerifiedRules()
         val rawStr = rawBodyBytes.toString(Charsets.UTF_8)
-        if (rawStr.contains(CONSTITUTION_SENTINEL)) {
-            return GuardrailInjectionResult(rawBodyBytes, sha256Hex(rawBodyBytes), sentinelInjected = true)
-        }
-
         val parsedObj = runCatching { json.parseToJsonElement(rawStr).jsonObject }.getOrNull()
         if (parsedObj == null) {
             return GuardrailInjectionResult(rawBodyBytes, sha256Hex(rawBodyBytes), sentinelInjected = false)
+        }
+
+        if (hasSystemConstitutionSentinel(parsedObj, routeSlug)) {
+            return GuardrailInjectionResult(rawBodyBytes, sha256Hex(rawBodyBytes), sentinelInjected = true)
         }
 
         val transformed = when {
@@ -76,6 +76,36 @@ class SystemPromptGuardrailInjector(
             canonicalRequestBodySha256 = sha256Hex(canonicalBytes),
             sentinelInjected = true,
         )
+    }
+
+    private fun hasSystemConstitutionSentinel(obj: JsonObject, routeSlug: String): Boolean = when {
+        routeSlug.endsWith("anthropic") -> {
+            when (val sys = obj["system"]) {
+                is JsonPrimitive -> sys.contentOrNull?.contains(CONSTITUTION_SENTINEL) == true
+                is JsonArray -> sys.any { el ->
+                    ((el as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull?.contains(CONSTITUTION_SENTINEL) == true
+                }
+                else -> false
+            }
+        }
+        routeSlug.endsWith("google") || routeSlug == "gemini" -> {
+            val sysObj = (obj["systemInstruction"] as? JsonObject) ?: (obj["system_instruction"] as? JsonObject)
+            val parts = sysObj?.get("parts") as? JsonArray
+            parts?.any { part ->
+                ((part as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull?.contains(CONSTITUTION_SENTINEL) == true
+            } == true
+        }
+        else -> {
+            val messages = obj["messages"] as? JsonArray
+            val hasInMessages = messages?.any { msg ->
+                val msgObj = msg as? JsonObject ?: return@any false
+                val role = (msgObj["role"] as? JsonPrimitive)?.contentOrNull
+                val content = (msgObj["content"] as? JsonPrimitive)?.contentOrNull
+                (role == "system" || role == "developer") && content?.contains(CONSTITUTION_SENTINEL) == true
+            } == true
+            val instr = (obj["instructions"] as? JsonPrimitive)?.contentOrNull
+            hasInMessages || (instr?.contains(CONSTITUTION_SENTINEL) == true)
+        }
     }
 
     private fun injectOpenAi(obj: JsonObject, rules: String): JsonObject {
@@ -120,12 +150,17 @@ class SystemPromptGuardrailInjector(
 
     private fun injectGemini(obj: JsonObject, rules: String): JsonObject {
         val map = obj.toMutableMap()
-        val existingSys = obj["systemInstruction"] as? JsonObject
+        val keyName = if (obj.containsKey("system_instruction") && !obj.containsKey("systemInstruction")) {
+            "system_instruction"
+        } else {
+            "systemInstruction"
+        }
+        val existingSys = obj[keyName] as? JsonObject
         val existingParts = (existingSys?.get("parts") as? JsonArray)?.toList().orEmpty()
         val injectedPart = buildJsonObject {
             put("text", JsonPrimitive(rules))
         }
-        map["systemInstruction"] = buildJsonObject {
+        map[keyName] = buildJsonObject {
             put("role", JsonPrimitive("user"))
             put("parts", JsonArray(listOf(injectedPart) + existingParts))
         }
