@@ -56,7 +56,7 @@ class EngineControlBroadcastReceiver : BroadcastReceiver() {
         val activeTurnUuid = EngineControlBridge.lifecycleRepository?.snapshot?.value?.activeTurnUuid
 
         val turnScoped = action != TelemetryNotificationController.ACTION_SHUTDOWN_ENGINE_IDLE
-        if (turnScoped && activeTurnUuid != null && extraTurnUuid != activeTurnUuid) {
+        if (turnScoped && (activeTurnUuid == null || extraTurnUuid != activeTurnUuid)) {
             EngineControlBridge.ignoredStaleIntentsCount++
             return
         }

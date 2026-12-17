@@ -34,6 +34,12 @@ class TelemetryNotificationController(
         context.getSystemService(NotificationManager::class.java)
     private val lastPostedElapsedMs = AtomicLong(0L)
 
+    @Volatile
+    private var lastPostedRuntimeState: EngineRuntimeState? = null
+
+    @Volatile
+    private var lastPostedSubPhase: AgentTurnSubPhase? = null
+
     fun ensureChannelsCreated() {
         val liveChannel = NotificationChannel(
             CHANNEL_LIVE_TELEMETRY,
@@ -128,7 +134,11 @@ class TelemetryNotificationController(
         forceImmediate: Boolean = false,
     ): Boolean {
         val now = clock.elapsedRealtime()
-        val bypassDebounce = forceImmediate || snapshot.runtimeState == EngineRuntimeState.HALTING_TURN
+        val stateChanged = lastPostedRuntimeState != snapshot.runtimeState ||
+            lastPostedSubPhase != snapshot.turnSubPhase
+        val bypassDebounce = forceImmediate ||
+            snapshot.runtimeState == EngineRuntimeState.HALTING_TURN ||
+            stateChanged
         if (!bypassDebounce) {
             val prev = lastPostedElapsedMs.get()
             if (prev > 0L && (now - prev) < TELEMETRY_DEBOUNCE_MS) {
@@ -141,6 +151,8 @@ class TelemetryNotificationController(
         }
         NotificationManagerCompat.from(context).notify(TELEMETRY_NOTIFICATION_ID, notification)
         lastPostedElapsedMs.set(now)
+        lastPostedRuntimeState = snapshot.runtimeState
+        lastPostedSubPhase = snapshot.turnSubPhase
         return true
     }
 

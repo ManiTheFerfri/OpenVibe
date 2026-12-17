@@ -274,8 +274,8 @@ class EngineLifecycleRepository(
 
         // Poll briefly for child exit up to HALT_SIGKILL_ESCALATION_MS then escalate SIGKILL
         if (opencodePid != null && opencodePid > 1 && opencodePid != selfPidProvider()) {
-            val sigkillAt = clock.elapsedRealtime() + HALT_SIGKILL_ESCALATION_MS
-            while (clock.elapsedRealtime() < sigkillAt && listDescendantPids(opencodePid).isNotEmpty()) {
+            val sigkillDeadlineNs = System.nanoTime() + HALT_SIGKILL_ESCALATION_MS * 1_000_000L
+            while (System.nanoTime() < sigkillDeadlineNs && listDescendantPids(opencodePid).isNotEmpty()) {
                 Thread.sleep(50L)
             }
             val survivors = listDescendantPids(opencodePid)
@@ -285,8 +285,11 @@ class EngineLifecycleRepository(
                         runCatching { signalSender(childPid, OsConstants.SIGKILL) }
                     }
                 }
-                if (!interruptAcked && targetState.activeSessionId != null) {
-                    onForceResetDaemonIfHung()
+                if (!interruptAcked) {
+                    runCatching { signalSender(opencodePid, OsConstants.SIGKILL) }
+                    if (targetState.activeSessionId != null) {
+                        onForceResetDaemonIfHung()
+                    }
                 }
             }
         }

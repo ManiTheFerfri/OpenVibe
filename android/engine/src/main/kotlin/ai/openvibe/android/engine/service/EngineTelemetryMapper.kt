@@ -30,13 +30,13 @@ object EngineTelemetryMapper {
             "edit", "write", "patch", "multiedit" ->
                 AgentTurnSubPhase.WRITING_CODE to "Writing code: ${truncateBasename(argumentHint)}"
 
-            "shell", "bash" ->
+            "shell" ->
                 AgentTurnSubPhase.EXECUTING_SHELL to "Executing command: ${redactFirstTwoTokens(argumentHint)}"
 
             "webfetch", "websearch" ->
                 AgentTurnSubPhase.WEB_RESEARCH to "Executing web research: ${extractDomain(argumentHint)}"
 
-            "subagent", "task" ->
+            "subagent" ->
                 AgentTurnSubPhase.REASONING to "Delegating sub-task: ${truncateLabel(argumentHint, MAX_BASENAME_CHARS)}"
 
             else ->

@@ -232,6 +232,22 @@ class M08ForegroundServiceAndLifecycleTests {
         dismissRx.onReceive(app, dismissIntent)
         assertEquals(setOf("turn-live"), NotificationDismissRestoreReceiver.repostedTurnUuids)
 
+        // State transitions within <400ms bypass debounce so READY_IDLE/permission updates never strand
+        assertTrue(controller.postOrUpdateLiveNotification(snap.copy(runtimeState = EngineRuntimeState.READY_IDLE, activeTurnUuid = null)))
+
+        // Turn-scoped intent when no active turn exists is dropped as stale
+        repo.transitionState(EngineRuntimeState.READY_IDLE) { it.copy(activeTurnUuid = null) }
+        haltedUuid = null
+        receiver.onReceive(
+            app,
+            Intent(TelemetryNotificationController.ACTION_HALT_AGENT).putExtra(
+                TelemetryNotificationController.EXTRA_TURN_UUID,
+                "turn-live",
+            ),
+        )
+        assertEquals(2, EngineControlBridge.ignoredStaleIntentsCount)
+        assertEquals(null, haltedUuid)
+
         // Check Android NotificationChannels in Robolectric NotificationManager
         val nm = app.getSystemService(NotificationManager::class.java)!!
         assertEquals(NotificationManager.IMPORTANCE_LOW, nm.getNotificationChannel(TelemetryNotificationController.CHANNEL_LIVE_TELEMETRY).importance)
