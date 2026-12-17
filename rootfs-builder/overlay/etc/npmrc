@@ -1,0 +1,4 @@
+cache=/var/cache/npm
+prefer-offline=true
+audit=false
+fund=false

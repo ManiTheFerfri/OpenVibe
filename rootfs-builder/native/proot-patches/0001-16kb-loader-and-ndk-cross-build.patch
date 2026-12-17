@@ -1,0 +1,45 @@
+diff --git a/src/GNUmakefile b/src/GNUmakefile
+index 687e659..01eb90e 100644
+--- a/src/GNUmakefile
++++ b/src/GNUmakefile
+@@ -13,6 +13,7 @@ LD       = $(CC)
+ STRIP    ?= $(CROSS_COMPILE)strip
+ OBJCOPY  ?= $(CROSS_COMPILE)objcopy
+ OBJDUMP  ?= $(CROSS_COMPILE)objdump
++READELF  ?= $(CROSS_COMPILE)readelf
+ 
+ CPPFLAGS += -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -I$(VPATH)
+ CFLAGS   += -Wall -Wextra -O2
+@@ -94,11 +95,13 @@ define define_from_arch.h
+ $2$1 := $(shell $(CC) $1 -E -dM -DNO_LIBC_HEADER $(SRC)/arch.h | grep -w $2 | cut -f 3 -d ' ')
+ endef
+ 
++ifndef PROOT_DISABLE_LOADER_32BIT
+ $(eval $(call define_from_arch.h,,HAS_LOADER_32BIT))
++endif
+ $(eval $(call define_from_arch.h,,HAS_POKEDATA_WORKAROUND))
+ 
+ ifdef PROOT_UNBUNDLE_LOADER
+-  CFLAGS += "-DPROOT_UNBUNDLE_LOADER=\"$(PROOT_UNBUNDLE_LOADER)\""
++  override CFLAGS += "-DPROOT_UNBUNDLE_LOADER=\"$(PROOT_UNBUNDLE_LOADER)\""
+ proot: | loader/loader
+ ifdef HAS_LOADER_32BIT
+ proot: | loader/loader-m32
+@@ -214,7 +217,7 @@ $(eval $(call define_from_arch.h,$1,LOADER_ARCH_CFLAGS))
+ $(eval $(call define_from_arch.h,$1,LOADER_ADDRESS))
+ 
+ LOADER_CFLAGS$1  += -fPIC -ffreestanding $(LOADER_ARCH_CFLAGS$1)
+-LOADER_LDFLAGS$1 += -static -nostdlib -Wl$(BUILD_ID_NONE),-Ttext=$(LOADER_ADDRESS$1)$(ROSEGMENT),-z,noexecstack
++LOADER_LDFLAGS$1 += -static -nostdlib -Wl$(BUILD_ID_NONE),-Ttext=$(LOADER_ADDRESS$1)$(ROSEGMENT),-z,noexecstack,-z,max-page-size=16384,-z,common-page-size=16384
+ 
+ loader/loader$1.o: loader/loader.c
+ 	@mkdir -p $$(dir $$@)
+@@ -243,7 +246,7 @@ $(eval $(call build_loader,-m32))
+ endif
+ 
+ loader/loader-info.c: loader/loader
+-	readelf -s $< | awk -f loader/loader-info.awk > $@
++	$(READELF) -s $< | awk -f loader/loader-info.awk > $@
+ 
+ ######################################################################
+ # Dependencies

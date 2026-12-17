@@ -1,0 +1,113 @@
+diff --git a/src/syscall/enter.c b/src/syscall/enter.c
+index c46b6bc..aae2c78 100644
+--- a/src/syscall/enter.c
++++ b/src/syscall/enter.c
+@@ -2595,6 +2595,95 @@ static void maybe_redirect_userns_file(Tracee *tracee, Reg reg, int flags)
+ 	(void) set_sysarg_path(tracee, "/dev/null", reg);
+ }
+ 
++static bool openvibe_is_ro_config_host_path(const char *host_path)
++{
++	static const char *ro_dir = NULL;
++	static size_t ro_len = 0;
++	static bool initialized = false;
++	if (!initialized) {
++		ro_dir = getenv("OPENVIBE_RO_CONFIG_HOST_DIR");
++		if (ro_dir != NULL && ro_dir[0] != '\0') {
++			ro_len = strlen(ro_dir);
++			while (ro_len > 1 && ro_dir[ro_len - 1] == '/')
++				ro_len--;
++		}
++		initialized = true;
++	}
++	if (ro_dir == NULL || ro_len == 0 || host_path == NULL)
++		return false;
++	return strncmp(host_path, ro_dir, ro_len) == 0
++	       && (host_path[ro_len] == '\0' || host_path[ro_len] == '/');
++}
++
++static int openvibe_check_ro_config_reg(Tracee *tracee, Reg reg)
++{
++	char host_path[PATH_MAX];
++	if (get_sysarg_path(tracee, host_path, reg) < 0)
++		return 0;
++	return openvibe_is_ro_config_host_path(host_path) ? -EROFS : 0;
++}
++
++static int openvibe_enforce_ro_config(Tracee *tracee)
++{
++	word_t sysnum = get_sysnum(tracee, CURRENT);
++	switch (sysnum) {
++	case PR_open: {
++		word_t open_flags = peek_reg(tracee, CURRENT, SYSARG_2);
++		if ((open_flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)) != 0)
++			return openvibe_check_ro_config_reg(tracee, SYSARG_1);
++		return 0;
++	}
++	case PR_openat: {
++		word_t open_flags = peek_reg(tracee, CURRENT, SYSARG_3);
++		if ((open_flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)) != 0)
++			return openvibe_check_ro_config_reg(tracee, SYSARG_2);
++		return 0;
++	}
++	case PR_creat:
++	case PR_unlink:
++	case PR_mkdir:
++	case PR_rmdir:
++	case PR_truncate:
++	case PR_truncate64:
++	case PR_chmod:
++	case PR_chown:
++	case PR_chown32:
++	case PR_lchown:
++	case PR_lchown32:
++	case PR_setxattr:
++	case PR_lsetxattr:
++	case PR_removexattr:
++	case PR_lremovexattr:
++		return openvibe_check_ro_config_reg(tracee, SYSARG_1);
++	case PR_unlinkat:
++	case PR_mkdirat:
++	case PR_fchmodat:
++	case PR_fchmodat2:
++	case PR_fchownat:
++	case PR_utimensat:
++	case PR_futimesat:
++	case PR_mknodat:
++	case PR_symlink:
++		return openvibe_check_ro_config_reg(tracee, SYSARG_2);
++	case PR_link:
++	case PR_rename:
++		if (openvibe_check_ro_config_reg(tracee, SYSARG_1) < 0)
++			return -EROFS;
++		return openvibe_check_ro_config_reg(tracee, SYSARG_2);
++	case PR_symlinkat:
++		return openvibe_check_ro_config_reg(tracee, SYSARG_3);
++	case PR_linkat:
++		return openvibe_check_ro_config_reg(tracee, SYSARG_4);
++	case PR_renameat:
++	case PR_renameat2:
++		if (openvibe_check_ro_config_reg(tracee, SYSARG_2) < 0)
++			return -EROFS;
++		return openvibe_check_ro_config_reg(tracee, SYSARG_4);
++	default:
++		return 0;
++	}
++}
++
+ /**
+  * Translate the input arguments of the current @tracee's syscall in the
+  * @tracee->pid process area. This function sets @tracee->status to
+@@ -3950,6 +4039,12 @@ int translate_syscall_enter(Tracee *tracee)
+ 	}
+ 
+ 
++	if (status >= 0) {
++		status2 = openvibe_enforce_ro_config(tracee);
++		if (status2 < 0)
++			status = status2;
++	}
++
+ end:
+ 	status2 = notify_extensions(tracee, SYSCALL_ENTER_END, status, 0);
+ 	if (status2 < 0)

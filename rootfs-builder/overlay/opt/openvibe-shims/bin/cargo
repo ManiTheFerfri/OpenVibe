@@ -1,0 +1,3 @@
+#!/bin/sh
+printf "[OpenVibe guardrail] 'cargo' is blocked in this Android PRoot environment (exit 126). Use JS/TS/Python or prebuilt tools instead.\n" >&2
+exit 126

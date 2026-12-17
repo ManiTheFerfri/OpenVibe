@@ -1,0 +1,10 @@
+{
+  "rootfs_schema_version": 1,
+  "abi": "x86_64",
+  "opencode_bundled_version": "2.5.1",
+  "node_bundled_version": "24.24.0",
+  "uncompressed_bytes": 657333851,
+  "inode_count": 11467,
+  "compressed_sha256_hex": "85ab0d6610a39ee3553e0f817a3317cd5730ad300159cb067c9b0fec3b15b6e0",
+  "shim_count": 27
+}

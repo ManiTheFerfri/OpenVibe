@@ -1,0 +1,27 @@
+# Allowlisted pure-Python packages permitted with:
+# PIP_ONLY_BINARY=:none: pip install --no-build-isolation <pkg>
+six
+python-dateutil
+pytz
+packaging
+tomli
+typing-extensions
+chardet
+idna
+urllib3
+certifi
+requests
+click
+jinja2
+markupsafe
+pyyaml
+toml
+colorama
+tabulate
+pytest
+pluggy
+iniconfig
+attrs
+pyparsing
+setuptools
+wheel

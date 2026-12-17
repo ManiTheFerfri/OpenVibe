@@ -1,3 +1,14 @@
+import javax.inject.Inject
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
+
 plugins {
     id("opencode.android.application")
 }
@@ -120,4 +131,56 @@ dependencies {
             because("1.1.x throws when a popup closes during a predictive back gesture")
         }
     }
+}
+
+abstract class Verify16KbElfAlignmentTask : DefaultTask() {
+    @get:InputFiles
+    abstract val apkDirectories: ConfigurableFileCollection
+
+    @get:InputDirectory
+    abstract val srcRootDir: DirectoryProperty
+
+    @get:InputFile
+    abstract val guardrailsFile: RegularFileProperty
+
+    @get:InputFile
+    abstract val verifierScript: RegularFileProperty
+
+    @get:Inject
+    abstract val execOperations: ExecOperations
+
+    @TaskAction
+    fun verify() {
+        val apks = apkDirectories.files.flatMap { dir ->
+            dir.walkTopDown().filter { it.isFile && it.extension == "apk" }.toList()
+        }.distinct().sortedBy { it.name }
+        require(apks.isNotEmpty()) { "No built APKs found to verify 16-KB ELF alignment." }
+        val cmd = mutableListOf(
+            "python",
+            verifierScript.get().asFile.absolutePath,
+            "--rootfs-dir",
+            srcRootDir.get().asFile.absolutePath,
+            "--guardrails",
+            guardrailsFile.get().asFile.absolutePath,
+            "--require-arm64-rootfs",
+        )
+        apks.forEach { apk ->
+            cmd += "--apk"
+            cmd += apk.absolutePath
+        }
+        execOperations.exec {
+            commandLine(cmd)
+        }
+    }
+}
+
+tasks.register<Verify16KbElfAlignmentTask>("verify16KbElfAlignment") {
+    dependsOn("assembleEmulatorDevDebug", "assembleArm64Release")
+    apkDirectories.from(
+        layout.buildDirectory.dir("outputs/apk/emulatorDev/debug"),
+        layout.buildDirectory.dir("outputs/apk/arm64/release"),
+    )
+    srcRootDir.set(layout.projectDirectory.dir("src"))
+    guardrailsFile.set(layout.projectDirectory.file("src/main/assets/guardrails/OPENVIBE_RUNTIME_RULES.md"))
+    verifierScript.set(layout.projectDirectory.file("../../rootfs-builder/verify_elf_and_doc01.py"))
 }
