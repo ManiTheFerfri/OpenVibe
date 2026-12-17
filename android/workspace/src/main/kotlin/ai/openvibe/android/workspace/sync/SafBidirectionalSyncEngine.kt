@@ -29,6 +29,7 @@ import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.Files
 import java.security.MessageDigest
 
 data class SyncFlushSummary(
@@ -85,25 +86,40 @@ class ContentResolverSafDocumentIoDelegate(
     ): Boolean {
         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
         var wrote = false
-        val wtStream = runCatching { contentResolver.openOutputStream(docUri, "wt") }.getOrNull()
-        if (wtStream != null) {
-            wtStream.use { out ->
-                out.write(bytes)
-                out.flush()
-                wrote = true
+        val wtPfd = runCatching { contentResolver.openFileDescriptor(docUri, "wt") }.getOrNull()
+        if (wtPfd != null) {
+            wtPfd.use { fd ->
+                FileOutputStream(fd.fileDescriptor).use { fos ->
+                    fos.write(bytes)
+                    fos.flush()
+                    runCatching { fos.fd.sync() }
+                    wrote = true
+                }
             }
         } else {
-            val pfd = contentResolver.openFileDescriptor(docUri, "rw")
-                ?: throw IOException("Unable to open FileDescriptor rw for $docUri")
-            pfd.use { fd ->
-                FileOutputStream(fd.fileDescriptor).use { fos ->
-                    val ch = fos.channel
-                    ch.position(0L)
-                    fos.write(bytes)
-                    ch.truncate(bytes.size.toLong())
-                    fos.flush()
-                    fd.fileDescriptor.sync()
+            val wtStream = runCatching { contentResolver.openOutputStream(docUri, "wt") }.getOrNull()
+            if (wtStream != null) {
+                wtStream.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                    if (out is FileOutputStream) {
+                        runCatching { out.fd.sync() }
+                    }
                     wrote = true
+                }
+            } else {
+                val pfd = contentResolver.openFileDescriptor(docUri, "rw")
+                    ?: throw IOException("Unable to open FileDescriptor rw for $docUri")
+                pfd.use { fd ->
+                    FileOutputStream(fd.fileDescriptor).use { fos ->
+                        val ch = fos.channel
+                        ch.position(0L)
+                        fos.write(bytes)
+                        ch.truncate(bytes.size.toLong())
+                        fos.flush()
+                        fd.fileDescriptor.sync()
+                        wrote = true
+                    }
                 }
             }
         }
@@ -277,6 +293,9 @@ class SafBidirectionalSyncEngine(
                 val upserts = ArrayList<SyncMerkleJournalEntity>()
 
                 for (rel in allRelPaths.sorted()) {
+                    if (!FastDocumentsTreeScanner.isSafeRelativePath(rel)) {
+                        throw SecurityException("Unsafe relative path rejected in reconcileProject: '$rel'")
+                    }
                     val internalEntry = internalFilesByRel[rel]
                     val safNode = safFilesByRel[rel]
                     val base = journalByRel[rel]
@@ -313,8 +332,12 @@ class SafBidirectionalSyncEngine(
                         ReconcileAction.CASE_COLLISION_CONFLICT -> {
                             caseCols++
                             if (internalEntry != null) {
-                                val bytes = physicalFile!!.readBytes()
-                                val sha = MessageDigest.getInstance("SHA-256").digest(bytes)
+                                val sha = computeEntrySha256(internalEntry)
+                                val sizeForMeta = if (internalEntry.kind == JournalEntryKind.SYMLINK_STUB) {
+                                    (internalEntry.symlinkTargetPath ?: "").toByteArray(Charsets.UTF_8).size.toLong() + 1L
+                                } else {
+                                    physicalFile!!.length()
+                                }
                                 upserts.add(
                                     SyncMerkleJournalEntity(
                                         projectUuid = project.projectUuid,
@@ -324,8 +347,8 @@ class SafBidirectionalSyncEngine(
                                         safDocumentId = safNode?.documentId,
                                         parentSafDocumentId = safNode?.parentDocumentId,
                                         baselineSha256 = base?.baselineSha256 ?: sha,
-                                        internalMtimeEpochMs = physicalFile.lastModified(),
-                                        internalSizeBytes = physicalFile.length(),
+                                        internalMtimeEpochMs = physicalFile!!.lastModified(),
+                                        internalSizeBytes = sizeForMeta,
                                         internalPosixMode = internalEntry.posixMode,
                                         safMtimeEpochMs = safNode?.lastModifiedEpochMs,
                                         safSizeBytes = safNode?.sizeBytes,
@@ -432,9 +455,9 @@ class SafBidirectionalSyncEngine(
                         }
 
                         ReconcileAction.PULL_SAF_TO_INTERNAL -> {
-                            val bytes = ioDelegate.openInputStream(treeUri, safNode!!.documentId).use { it.readBytes() }
+                            val dst = resolveSafeWorkspaceTarget(wsRoot, canonRoot, rel)
+                            val bytes = ioDelegate.openInputStream(treeUri, safNode!!.documentId).use { readBounded(it) }
                             val sha = MessageDigest.getInstance("SHA-256").digest(bytes)
-                            val dst = File(wsRoot, rel)
                             val mode = ThreeWayMerkleReconciler.resolveInboundPosixMode(dst, safNode.displayName, bytes)
                             AtomicFilePersistence.writeBytesBlocking(dst, bytes)
                             runCatching { Os.chmod(dst.absolutePath, mode) }
@@ -459,20 +482,21 @@ class SafBidirectionalSyncEngine(
                         }
 
                         ReconcileAction.DELETE_INTERNAL -> {
-                            File(wsRoot, rel).delete()
+                            val target = resolveSafeWorkspaceTarget(wsRoot, canonRoot, rel)
+                            target.delete()
                             delInternal++
                             journalDao.deleteJournalEntry(project.projectUuid, rel)
                         }
 
                         ReconcileAction.DIVERGENT_CONFLICT_INTERNAL_BACKUP -> {
-                            val safBytes = ioDelegate.openInputStream(treeUri, safNode!!.documentId).use { it.readBytes() }
+                            val safBytes = ioDelegate.openInputStream(treeUri, safNode!!.documentId).use { readBounded(it) }
                             val safSha = MessageDigest.getInstance("SHA-256").digest(safBytes)
-                            val agentBytes = physicalFile!!.readBytes()
-                            val agentSha = MessageDigest.getInstance("SHA-256").digest(agentBytes)
+                            val agentSha = computeEntrySha256(internalEntry!!)
 
                             // Write external SAF bytes ONLY to internal .external-conflict-* file (never clobber agent's file or SAF!)
                             val backupRel = decision.conflictBackupRelativePath!!
-                            AtomicFilePersistence.writeBytesBlocking(File(wsRoot, backupRel), safBytes)
+                            val backupTarget = resolveSafeWorkspaceTarget(wsRoot, canonRoot, backupRel)
+                            AtomicFilePersistence.writeBytesBlocking(backupTarget, safBytes)
                             conflictDao.insertConflict(
                                 WorkspaceConflictEntity(
                                     projectUuid = project.projectUuid,
@@ -487,9 +511,10 @@ class SafBidirectionalSyncEngine(
                         }
 
                         ReconcileAction.PULL_SAF_TO_INTERNAL_RESTORED -> {
-                            val safBytes = ioDelegate.openInputStream(treeUri, safNode!!.documentId).use { it.readBytes() }
+                            val safBytes = ioDelegate.openInputStream(treeUri, safNode!!.documentId).use { readBounded(it) }
                             val restoredRel = decision.conflictBackupRelativePath!!
-                            AtomicFilePersistence.writeBytesBlocking(File(wsRoot, restoredRel), safBytes)
+                            val restoredTarget = resolveSafeWorkspaceTarget(wsRoot, canonRoot, restoredRel)
+                            AtomicFilePersistence.writeBytesBlocking(restoredTarget, safBytes)
                             pulled++
                         }
                     }
@@ -598,5 +623,69 @@ class SafBidirectionalSyncEngine(
         }
         walk(wsRoot, "")
         return out
+    }
+
+    private fun resolveSafeWorkspaceTarget(
+        wsRoot: File,
+        canonRoot: String,
+        relativePath: String,
+    ): File {
+        if (!FastDocumentsTreeScanner.isSafeRelativePath(relativePath)) {
+            throw SecurityException("Unsafe relative workspace path: '$relativePath'")
+        }
+        var current = wsRoot
+        for (segment in relativePath.split('/')) {
+            current = File(current, segment)
+            if (Files.isSymbolicLink(current.toPath())) {
+                throw SymlinkEscapeException("SYMLINK_TARGET_REJECTED: '$relativePath'")
+            }
+            if (current.exists()) {
+                val curCanon = runCatching { current.canonicalPath }.getOrNull()
+                if (curCanon == null || !curCanon.startsWith(canonRoot + File.separator)) {
+                    throw SymlinkEscapeException("WORKSPACE_ESCAPE_REJECTED: '$relativePath'")
+                }
+            }
+        }
+        val parentCanon = runCatching { (current.parentFile ?: wsRoot).canonicalPath }.getOrNull()
+        if (parentCanon == null || (parentCanon != canonRoot && !parentCanon.startsWith(canonRoot + File.separator))) {
+            throw SymlinkEscapeException("WORKSPACE_PARENT_ESCAPE_REJECTED: '$relativePath'")
+        }
+        return current
+    }
+
+    private fun computeEntrySha256(entry: InternalEntry): ByteArray {
+        val digest = MessageDigest.getInstance("SHA-256")
+        if (entry.kind == JournalEntryKind.SYMLINK_STUB) {
+            return digest.digest("${entry.symlinkTargetPath}\n".toByteArray(Charsets.UTF_8))
+        }
+        entry.physicalFileOrStubTarget.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest()
+    }
+
+    private fun readBounded(input: InputStream, maxBytes: Long = MAX_INBOUND_SAF_FILE_BYTES): ByteArray {
+        val buffer = java.io.ByteArrayOutputStream()
+        val chunk = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(chunk)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) {
+                throw IOException("Inbound SAF file exceeds bounded $maxBytes byte cap")
+            }
+            buffer.write(chunk, 0, n)
+        }
+        return buffer.toByteArray()
+    }
+
+    companion object {
+        const val MAX_INBOUND_SAF_FILE_BYTES: Long = 64L * 1024L * 1024L
     }
 }

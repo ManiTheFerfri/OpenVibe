@@ -33,8 +33,11 @@ class InternalWorkspaceFileObserver(
     private val onCoalescedChanges: suspend (Set<String>) -> Unit = {},
 ) {
     private val watchesByDir = ConcurrentHashMap<File, FileObserver>()
+    private val debounceLock = Any()
     private val pendingRelPaths = Collections.synchronizedSet(LinkedHashSet<String>())
     private var coalesceJob: Job? = null
+    @Volatile
+    private var isStopped = false
 
     private val _degradedWalkRequired = AtomicBoolean(false)
     val degradedWalkRequired: Boolean
@@ -45,6 +48,7 @@ class InternalWorkspaceFileObserver(
 
     fun startWatching(workspaceRoot: File, gitignoreBuildDistPatterns: Set<String> = emptySet()) {
         stopWatching()
+        isStopped = false
         _degradedWalkRequired.set(false)
         if (!workspaceRoot.isDirectory) return
         val canonRoot = workspaceRoot.canonicalPath
@@ -52,35 +56,47 @@ class InternalWorkspaceFileObserver(
     }
 
     fun stopWatching() {
-        coalesceJob?.cancel()
-        coalesceJob = null
+        isStopped = true
+        synchronized(debounceLock) {
+            coalesceJob?.cancel()
+            coalesceJob = null
+            pendingRelPaths.clear()
+        }
         val snapshot = watchesByDir.values.toList()
         watchesByDir.clear()
         for (obs in snapshot) {
             runCatching { obs.stopWatching() }
         }
-        pendingRelPaths.clear()
     }
 
     /** Called by test harnesses or live `FileObserver.onEvent` to push coalesced events cleanly. */
     fun notifyPathEvent(relativePath: String) {
+        if (isStopped) return
         val cleaned = relativePath.trim('/').replace('\\', '/')
         if (cleaned.isEmpty()) return
         val fileName = cleaned.substringAfterLast('/')
         if (HeavyDependencyPolicyController.isAlwaysInternalEphemeral(cleaned, fileName)) return
         if (HeavyDependencyPolicyController.isHeavyDirectoryOrChild(cleaned, setOf("dist", "build"))) return
 
-        pendingRelPaths.add(cleaned)
-        coalesceJob?.cancel()
-        coalesceJob = scope.launch(Dispatchers.IO) {
-            delay(coalesceWindowMs)
-            val drained = synchronized(pendingRelPaths) {
-                val copy = LinkedHashSet(pendingRelPaths)
-                pendingRelPaths.clear()
-                copy
-            }
-            if (drained.isNotEmpty()) {
-                onCoalescedChanges(drained)
+        synchronized(debounceLock) {
+            if (isStopped) return
+            pendingRelPaths.add(cleaned)
+            coalesceJob?.cancel()
+            coalesceJob = scope.launch(Dispatchers.IO) {
+                delay(coalesceWindowMs)
+                val drained = synchronized(debounceLock) {
+                    if (isStopped) {
+                        pendingRelPaths.clear()
+                        emptySet()
+                    } else {
+                        val copy = LinkedHashSet(pendingRelPaths)
+                        pendingRelPaths.clear()
+                        copy
+                    }
+                }
+                if (drained.isNotEmpty()) {
+                    onCoalescedChanges(drained)
+                }
             }
         }
     }
@@ -112,7 +128,7 @@ class InternalWorkspaceFileObserver(
 
         val children = dir.listFiles()?.sortedBy { it.name } ?: return
         for (child in children) {
-            if (!child.isDirectory) continue
+            if (!child.isDirectory || Files.isSymbolicLink(child.toPath())) continue
             val canon = runCatching { child.canonicalPath }.getOrNull() ?: continue
             if (!canon.startsWith(canonRoot + File.separator)) continue
             val nextRel = if (relPrefix.isEmpty()) child.name else "$relPrefix/${child.name}"

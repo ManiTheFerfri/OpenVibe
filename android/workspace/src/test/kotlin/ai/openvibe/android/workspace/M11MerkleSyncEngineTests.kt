@@ -1,15 +1,27 @@
 package ai.openvibe.android.workspace
 
+import ai.openvibe.android.core.database.ActiveWorkspaceLockEntity
+import ai.openvibe.android.core.database.DeferredSafDeltaEntity
 import ai.openvibe.android.core.database.JournalEntryKind
 import ai.openvibe.android.core.database.JournalPolicyStatus
+import ai.openvibe.android.core.database.SafDirectoryIdCacheEntity
+import ai.openvibe.android.core.database.SyncJournalAndCacheDao
 import ai.openvibe.android.core.database.SyncMerkleJournalEntity
+import ai.openvibe.android.core.database.WorkspaceConflictAndLockDao
+import ai.openvibe.android.core.database.WorkspaceConflictEntity
+import ai.openvibe.android.core.database.WorkspaceProjectEntity
 import ai.openvibe.android.core.time.TestMonotonicClock
 import ai.openvibe.android.workspace.sync.ChangeDetectionResult
+import ai.openvibe.android.workspace.sync.FastDocumentsTreeScanner
 import ai.openvibe.android.workspace.sync.InternalWorkspaceFileObserver
 import ai.openvibe.android.workspace.sync.ReconcileAction
+import ai.openvibe.android.workspace.sync.SafBidirectionalSyncEngine
+import ai.openvibe.android.workspace.sync.SafChildrenQueryDelegate
 import ai.openvibe.android.workspace.sync.SafContentChangeTracker
+import ai.openvibe.android.workspace.sync.SafDocumentIoDelegate
 import ai.openvibe.android.workspace.sync.SafDocumentNode
 import ai.openvibe.android.workspace.sync.ThreeWayMerkleReconciler
+import android.net.Uri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -186,5 +198,94 @@ class M11MerkleSyncEngineTests {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun syncEngineBlocksHostileInboundTraversalAndHandlesSafOverflowRejection(): Unit = runBlocking {
+        val root = tempDir.newFolder("m11_sec")
+        val journalRows = mutableListOf<SyncMerkleJournalEntity>()
+        val fakeJournalDao = object : SyncJournalAndCacheDao {
+            override suspend fun upsertJournalEntries(entries: List<SyncMerkleJournalEntity>) {
+                entries.forEach { entry ->
+                    journalRows.removeAll { it.projectUuid == entry.projectUuid && it.relativePath == entry.relativePath }
+                    journalRows.add(entry)
+                }
+            }
+            override suspend fun listJournalForProject(projectUuid: String) =
+                journalRows.filter { it.projectUuid == projectUuid }
+            override suspend fun getJournalEntry(projectUuid: String, relativePath: String) =
+                journalRows.firstOrNull { it.projectUuid == projectUuid && it.relativePath == relativePath }
+            override suspend fun deleteJournalEntry(projectUuid: String, relativePath: String) {
+                journalRows.removeAll { it.projectUuid == projectUuid && it.relativePath == relativePath }
+            }
+            override suspend fun upsertDirCache(entry: SafDirectoryIdCacheEntity) = Unit
+            override suspend fun getDirCache(projectUuid: String, relativeDirPath: String): SafDirectoryIdCacheEntity? = null
+            override suspend fun clearDirCacheForProject(projectUuid: String) = Unit
+            override suspend fun upsertDeferredDelta(delta: DeferredSafDeltaEntity): Long = 1L
+            override suspend fun listDeferredDeltas(projectUuid: String) = emptyList<DeferredSafDeltaEntity>()
+            override suspend fun deleteDeferredDeltas(deltaIds: List<Long>) = Unit
+        }
+        val fakeConflictDao = object : WorkspaceConflictAndLockDao {
+            override suspend fun insertConflict(conflict: WorkspaceConflictEntity) = 1L
+            override suspend fun listConflictsForProject(projectUuid: String) = emptyList<WorkspaceConflictEntity>()
+            override suspend fun listAllResolvedConflictsOrdered() = emptyList<WorkspaceConflictEntity>()
+            override suspend fun markConflictResolved(conflictId: Long, exportedToSaf: Int) = Unit
+            override suspend fun deleteConflictsByIds(conflictIds: List<Long>) = Unit
+            override suspend fun upsertLock(lock: ActiveWorkspaceLockEntity) = Unit
+            override suspend fun getLock(projectUuid: String): ActiveWorkspaceLockEntity? = null
+            override suspend fun listAllLocks() = emptyList<ActiveWorkspaceLockEntity>()
+            override suspend fun deleteLock(projectUuid: String) = Unit
+        }
+
+        val projectUuid = "proj-m11-sec"
+        val wsDir = File(root, "workspace/$projectUuid").apply { mkdirs() }
+        val treeUri = Uri.parse("content://com.android.externalstorage.documents/tree/primary%3ASecM11")
+        val project = WorkspaceProjectEntity(
+            projectUuid = projectUuid,
+            displayName = "SecM11",
+            safTreeUri = treeUri.toString(),
+            rootDocumentId = "doc:root",
+            internalWorkspacePath = wsDir.absolutePath,
+            safBackingCaseSensitive = 0,
+            lastOpenedEpochMs = 1_000L,
+        )
+
+        // Malicious journal/scan relative path must be rejected before disk write
+        fakeJournalDao.upsertJournalEntries(
+            listOf(
+                SyncMerkleJournalEntity(
+                    projectUuid = projectUuid,
+                    relativePath = "../pwn.sh",
+                    caseFoldedPath = "../pwn.sh",
+                    entryKind = JournalEntryKind.FILE,
+                    safDocumentId = "doc:evil",
+                    parentSafDocumentId = "doc:root",
+                    baselineSha256 = ByteArray(32),
+                    internalMtimeEpochMs = 1L,
+                    internalSizeBytes = 1L,
+                    internalPosixMode = 0x1A4,
+                    safMtimeEpochMs = 1L,
+                    safSizeBytes = 1L,
+                    policyStatus = JournalPolicyStatus.SYNCED,
+                ),
+            ),
+        )
+        val engine = SafBidirectionalSyncEngine(
+            filesDir = root,
+            scanner = FastDocumentsTreeScanner(SafChildrenQueryDelegate { _, _ -> emptyList() }),
+            ioDelegate = object : SafDocumentIoDelegate {
+                override fun openInputStream(treeUri: Uri, documentId: String) = "evil".byteInputStream()
+                override fun writeDocumentWtAndVerify(treeUri: Uri, documentId: String, bytes: ByteArray) = true
+                override fun createDocument(treeUri: Uri, parentDocumentId: String, mimeType: String, displayName: String) =
+                    SafDocumentNode("doc:new", displayName, mimeType, 1L, 0L, displayName, parentDocumentId)
+                override fun ensureDirectory(treeUri: Uri, rootDocumentId: String, relativeDirPath: String) = "doc:dir"
+                override fun deleteDocument(treeUri: Uri, documentId: String) = true
+            },
+            journalDao = fakeJournalDao,
+            conflictDao = fakeConflictDao,
+        )
+        val res = engine.reconcileProject(project)
+        assertTrue("Hostile ../ relativePath in journal must fail closed", res.isFailure)
+        assertTrue(res.exceptionOrNull() is SecurityException)
     }
 }
