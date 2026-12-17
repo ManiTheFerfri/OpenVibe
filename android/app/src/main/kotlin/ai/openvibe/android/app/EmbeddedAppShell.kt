@@ -10,24 +10,36 @@ import ai.opencode.feature.drawer.HomeView
 import ai.opencode.feature.media.MediaView
 import ai.opencode.server.OpenCodeServer
 import ai.openvibe.android.core.database.OpenVibeCoreDatabase
-import ai.openvibe.android.engine.runtime.EngineRuntimeState
+import ai.openvibe.android.engine.ipc.GuestPortScanner
 import ai.openvibe.android.engine.runtime.EngineLifecycleRepository
 import ai.openvibe.android.engine.runtime.EngineLifecycleSnapshot
+import ai.openvibe.android.engine.runtime.EngineRuntimeState
 import ai.openvibe.android.engine.runtime.ProotCommandSpecificationBuilder
 import ai.openvibe.android.engine.service.EngineForegroundService
+import ai.openvibe.android.feature.media.preview.LocalWebPreviewSheet
+import ai.openvibe.android.feature.media.terminal.AnsiVt100RingBufferParser
+import ai.openvibe.android.feature.media.terminal.VirtualizedTerminalCanvas
+import ai.openvibe.android.resilience.preview.PreviewLoopbackProxy
 import ai.openvibe.android.ui.state.EngineBadgeUiState
 import ai.openvibe.android.ui.state.OpenVibeWorkspaceUiState
 import ai.openvibe.android.ui.state.ProjectSummaryUiModel
 import ai.openvibe.android.ui.state.TopBannerUiModel
+import ai.openvibe.android.ui.state.UiHarnessConstants
 import ai.openvibe.android.ui.state.WorkspaceLockUiModel
 import ai.openvibe.android.workspace.sync.AndroidPersistedUriGrantAccess
 import ai.openvibe.android.workspace.sync.SafProjectRegistry
 import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -67,6 +79,15 @@ fun EmbeddedWorkspaceShell(
     var activeProject by remember { mutableStateOf<ProjectSummaryUiModel?>(null) }
     var selectedTab by remember { mutableStateOf(WorkspaceTab.TIMELINE) }
     var banners by remember { mutableStateOf<ImmutableList<TopBannerUiModel>>(persistentListOf()) }
+    val terminalParser = remember { AnsiVt100RingBufferParser(AnsiVt100RingBufferParser.COMBINED_CAPACITY) }
+    val portScanner = remember { GuestPortScanner() }
+    val previewProxy = remember { PreviewLoopbackProxy() }
+    val detectedPorts by portScanner.observeDetectedGuestPorts().collectAsState()
+    var activePreviewPort by remember { mutableStateOf<Int?>(null) }
+
+    DisposableEffect(previewProxy) {
+        onDispose { previewProxy.stop() }
+    }
 
     LaunchedEffect(context) {
         val loaded = withContext(Dispatchers.IO) {
@@ -139,13 +160,45 @@ fun EmbeddedWorkspaceShell(
                 }
             },
             terminalContent = {
-                Box(Modifier.fillMaxSize().padding(16.dp).testTag("openvibe_terminal_pane")) {
-                    Text("Live Terminal")
+                Box(Modifier.fillMaxSize().testTag("openvibe_terminal_pane")) {
+                    VirtualizedTerminalCanvas(
+                        snapshotProvider = { terminalParser.snapshot() },
+                    )
                 }
             },
             previewContent = {
-                Box(Modifier.fillMaxSize().padding(16.dp).testTag("openvibe_preview_pane")) {
-                    Text("Local Preview")
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp)
+                        .testTag("openvibe_preview_pane"),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val primaryPort = detectedPorts.firstOrNull()?.port ?: 5173
+                    OutlinedButton(
+                        onClick = {
+                            previewProxy.start()
+                            activePreviewPort = primaryPort
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = UiHarnessConstants.MIN_TOUCH_TARGET_DP)
+                            .testTag("openvibe_open_preview_sheet_btn"),
+                    ) {
+                        Text("Open Local Web Preview (Port $primaryPort)")
+                    }
+                    activePreviewPort?.let { port ->
+                        LocalWebPreviewSheet(
+                            initialPort = port,
+                            bootstrapUrl = previewProxy.createPreviewBootstrapUrl(port),
+                            onSwitchPort = { requested ->
+                                portScanner.probeManualPort(requested)
+                                    .map { detected -> previewProxy.createPreviewBootstrapUrl(detected.port) }
+                            },
+                            onStageConsoleErrorToPrompt = { _ -> },
+                            onDismiss = { activePreviewPort = null },
+                        )
+                    }
                 }
             },
         )
