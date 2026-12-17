@@ -1,0 +1,870 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "a496250636951cc21f7100d331a900c5",
+    "entities": [
+      {
+        "tableName": "workspace_projects",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`project_uuid` TEXT NOT NULL, `display_name` TEXT NOT NULL, `saf_tree_uri` TEXT NOT NULL, `root_document_id` TEXT NOT NULL, `internal_workspace_path` TEXT NOT NULL, `sync_heavy_dependencies` INTEGER NOT NULL DEFAULT 0, `auto_resume_idempotent_turns` INTEGER NOT NULL DEFAULT 1, `custom_excluded_globs_json` TEXT NOT NULL DEFAULT '[]', `initial_import_completed` INTEGER NOT NULL DEFAULT 0, `saf_backing_case_sensitive` INTEGER NOT NULL DEFAULT 0, `provider_mtime_reliable` INTEGER NOT NULL DEFAULT 1, `cached_opencode_session_id` TEXT, `last_opened_epoch_ms` INTEGER NOT NULL, `last_successful_sync_epoch_ms` INTEGER, PRIMARY KEY(`project_uuid`))",
+        "fields": [
+          {
+            "fieldPath": "projectUuid",
+            "columnName": "project_uuid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "displayName",
+            "columnName": "display_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "safTreeUri",
+            "columnName": "saf_tree_uri",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rootDocumentId",
+            "columnName": "root_document_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "internalWorkspacePath",
+            "columnName": "internal_workspace_path",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "syncHeavyDependencies",
+            "columnName": "sync_heavy_dependencies",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "autoResumeIdempotentTurns",
+            "columnName": "auto_resume_idempotent_turns",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          },
+          {
+            "fieldPath": "customExcludedGlobsJson",
+            "columnName": "custom_excluded_globs_json",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'[]'"
+          },
+          {
+            "fieldPath": "initialImportCompleted",
+            "columnName": "initial_import_completed",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "safBackingCaseSensitive",
+            "columnName": "saf_backing_case_sensitive",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "providerMtimeReliable",
+            "columnName": "provider_mtime_reliable",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          },
+          {
+            "fieldPath": "cachedOpencodeSessionId",
+            "columnName": "cached_opencode_session_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastOpenedEpochMs",
+            "columnName": "last_opened_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastSuccessfulSyncEpochMs",
+            "columnName": "last_successful_sync_epoch_ms",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "project_uuid"
+          ]
+        },
+        "indices": [
+          {
+            "name": "idx_workspace_projects_saf_uri",
+            "unique": true,
+            "columnNames": [
+              "saf_tree_uri"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `idx_workspace_projects_saf_uri` ON `${TABLE_NAME}` (`saf_tree_uri`)"
+          }
+        ]
+      },
+      {
+        "tableName": "sync_merkle_journal",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`project_uuid` TEXT NOT NULL, `relative_path` TEXT NOT NULL, `case_folded_path` TEXT NOT NULL, `entry_kind` TEXT NOT NULL, `saf_document_id` TEXT, `parent_saf_document_id` TEXT, `baseline_sha256` BLOB NOT NULL, `internal_mtime_epoch_ms` INTEGER NOT NULL, `internal_size_bytes` INTEGER NOT NULL, `internal_posix_mode` INTEGER NOT NULL DEFAULT 420, `saf_mtime_epoch_ms` INTEGER, `saf_size_bytes` INTEGER, `policy_status` TEXT NOT NULL, PRIMARY KEY(`project_uuid`, `relative_path`), FOREIGN KEY(`project_uuid`) REFERENCES `workspace_projects`(`project_uuid`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "projectUuid",
+            "columnName": "project_uuid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "relativePath",
+            "columnName": "relative_path",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "caseFoldedPath",
+            "columnName": "case_folded_path",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "entryKind",
+            "columnName": "entry_kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "safDocumentId",
+            "columnName": "saf_document_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "parentSafDocumentId",
+            "columnName": "parent_saf_document_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baselineSha256",
+            "columnName": "baseline_sha256",
+            "affinity": "BLOB",
+            "notNull": true
+          },
+          {
+            "fieldPath": "internalMtimeEpochMs",
+            "columnName": "internal_mtime_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "internalSizeBytes",
+            "columnName": "internal_size_bytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "internalPosixMode",
+            "columnName": "internal_posix_mode",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "420"
+          },
+          {
+            "fieldPath": "safMtimeEpochMs",
+            "columnName": "saf_mtime_epoch_ms",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "safSizeBytes",
+            "columnName": "saf_size_bytes",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "policyStatus",
+            "columnName": "policy_status",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "project_uuid",
+            "relative_path"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_sync_merkle_journal_project_uuid_policy_status",
+            "unique": false,
+            "columnNames": [
+              "project_uuid",
+              "policy_status"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_sync_merkle_journal_project_uuid_policy_status` ON `${TABLE_NAME}` (`project_uuid`, `policy_status`)"
+          },
+          {
+            "name": "index_sync_merkle_journal_project_uuid_saf_document_id",
+            "unique": false,
+            "columnNames": [
+              "project_uuid",
+              "saf_document_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_sync_merkle_journal_project_uuid_saf_document_id` ON `${TABLE_NAME}` (`project_uuid`, `saf_document_id`)"
+          },
+          {
+            "name": "index_sync_merkle_journal_project_uuid_case_folded_path",
+            "unique": false,
+            "columnNames": [
+              "project_uuid",
+              "case_folded_path"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_sync_merkle_journal_project_uuid_case_folded_path` ON `${TABLE_NAME}` (`project_uuid`, `case_folded_path`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "workspace_projects",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "project_uuid"
+            ],
+            "referencedColumns": [
+              "project_uuid"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "saf_directory_id_cache",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`project_uuid` TEXT NOT NULL, `relative_dir_path` TEXT NOT NULL, `saf_document_id` TEXT NOT NULL, `verified_at_epoch_ms` INTEGER NOT NULL, `verified_boot_id` TEXT NOT NULL, PRIMARY KEY(`project_uuid`, `relative_dir_path`), FOREIGN KEY(`project_uuid`) REFERENCES `workspace_projects`(`project_uuid`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "projectUuid",
+            "columnName": "project_uuid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "relativeDirPath",
+            "columnName": "relative_dir_path",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "safDocumentId",
+            "columnName": "saf_document_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "verifiedAtEpochMs",
+            "columnName": "verified_at_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "verifiedBootId",
+            "columnName": "verified_boot_id",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "project_uuid",
+            "relative_dir_path"
+          ]
+        },
+        "foreignKeys": [
+          {
+            "table": "workspace_projects",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "project_uuid"
+            ],
+            "referencedColumns": [
+              "project_uuid"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "deferred_saf_deltas",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`delta_id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `project_uuid` TEXT NOT NULL, `relative_path` TEXT NOT NULL, `observed_uri_string` TEXT NOT NULL, `event_kind` TEXT NOT NULL, `event_seq` INTEGER NOT NULL, `latest_saf_sha256_nullable` BLOB, `detected_epoch_ms` INTEGER NOT NULL, FOREIGN KEY(`project_uuid`) REFERENCES `workspace_projects`(`project_uuid`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "deltaId",
+            "columnName": "delta_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "projectUuid",
+            "columnName": "project_uuid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "relativePath",
+            "columnName": "relative_path",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "observedUriString",
+            "columnName": "observed_uri_string",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "eventKind",
+            "columnName": "event_kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "eventSeq",
+            "columnName": "event_seq",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "latestSafSha256Nullable",
+            "columnName": "latest_saf_sha256_nullable",
+            "affinity": "BLOB"
+          },
+          {
+            "fieldPath": "detectedEpochMs",
+            "columnName": "detected_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "delta_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_deferred_saf_deltas_project_uuid_relative_path_event_kind",
+            "unique": true,
+            "columnNames": [
+              "project_uuid",
+              "relative_path",
+              "event_kind"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_deferred_saf_deltas_project_uuid_relative_path_event_kind` ON `${TABLE_NAME}` (`project_uuid`, `relative_path`, `event_kind`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "workspace_projects",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "project_uuid"
+            ],
+            "referencedColumns": [
+              "project_uuid"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "workspace_conflicts",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`conflict_id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `project_uuid` TEXT NOT NULL, `relative_path` TEXT NOT NULL, `conflict_backup_relative_path` TEXT NOT NULL, `exported_to_saf` INTEGER NOT NULL DEFAULT 0, `agent_sha256` BLOB NOT NULL, `external_saf_sha256` BLOB NOT NULL, `detected_at_epoch_ms` INTEGER NOT NULL, `resolved` INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(`project_uuid`) REFERENCES `workspace_projects`(`project_uuid`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "conflictId",
+            "columnName": "conflict_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "projectUuid",
+            "columnName": "project_uuid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "relativePath",
+            "columnName": "relative_path",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "conflictBackupRelativePath",
+            "columnName": "conflict_backup_relative_path",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "exportedToSaf",
+            "columnName": "exported_to_saf",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "agentSha256",
+            "columnName": "agent_sha256",
+            "affinity": "BLOB",
+            "notNull": true
+          },
+          {
+            "fieldPath": "externalSafSha256",
+            "columnName": "external_saf_sha256",
+            "affinity": "BLOB",
+            "notNull": true
+          },
+          {
+            "fieldPath": "detectedAtEpochMs",
+            "columnName": "detected_at_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "resolved",
+            "columnName": "resolved",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "conflict_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_workspace_conflicts_project_uuid_conflict_backup_relative_path",
+            "unique": true,
+            "columnNames": [
+              "project_uuid",
+              "conflict_backup_relative_path"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_workspace_conflicts_project_uuid_conflict_backup_relative_path` ON `${TABLE_NAME}` (`project_uuid`, `conflict_backup_relative_path`)"
+          },
+          {
+            "name": "index_workspace_conflicts_project_uuid_relative_path_resolved",
+            "unique": false,
+            "columnNames": [
+              "project_uuid",
+              "relative_path",
+              "resolved"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_workspace_conflicts_project_uuid_relative_path_resolved` ON `${TABLE_NAME}` (`project_uuid`, `relative_path`, `resolved`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "workspace_projects",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "project_uuid"
+            ],
+            "referencedColumns": [
+              "project_uuid"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "active_workspace_locks",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`project_uuid` TEXT NOT NULL, `turn_uuid` TEXT NOT NULL, `lock_state` TEXT NOT NULL, `lock_owner` TEXT NOT NULL, `acquired_at_epoch_ms` INTEGER NOT NULL, `boot_id` TEXT NOT NULL, `pre_pause_merkle_path_nullable` TEXT, PRIMARY KEY(`project_uuid`), FOREIGN KEY(`project_uuid`) REFERENCES `workspace_projects`(`project_uuid`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "projectUuid",
+            "columnName": "project_uuid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "turnUuid",
+            "columnName": "turn_uuid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lockState",
+            "columnName": "lock_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lockOwner",
+            "columnName": "lock_owner",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "acquiredAtEpochMs",
+            "columnName": "acquired_at_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bootId",
+            "columnName": "boot_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "prePauseMerklePathNullable",
+            "columnName": "pre_pause_merkle_path_nullable",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "project_uuid"
+          ]
+        },
+        "foreignKeys": [
+          {
+            "table": "workspace_projects",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "project_uuid"
+            ],
+            "referencedColumns": [
+              "project_uuid"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "agent_turn_ledger",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`turn_uuid` TEXT NOT NULL, `project_uuid` TEXT NOT NULL, `opencode_session_id` TEXT NOT NULL, `user_prompt_preview` TEXT NOT NULL DEFAULT '', `cause_signature_sha256` TEXT NOT NULL, `turn_lifecycle_status` TEXT NOT NULL, `wal_file_path` TEXT NOT NULL, `frozen_snapshot_path` TEXT, `recovery_attempts` INTEGER NOT NULL DEFAULT 0, `active_work_accumulated_ms` INTEGER NOT NULL DEFAULT 0, `started_at_epoch_ms` INTEGER NOT NULL, `completed_at_epoch_ms` INTEGER, PRIMARY KEY(`turn_uuid`), FOREIGN KEY(`project_uuid`) REFERENCES `workspace_projects`(`project_uuid`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "turnUuid",
+            "columnName": "turn_uuid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "projectUuid",
+            "columnName": "project_uuid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "opencodeSessionId",
+            "columnName": "opencode_session_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userPromptPreview",
+            "columnName": "user_prompt_preview",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "''"
+          },
+          {
+            "fieldPath": "causeSignatureSha256",
+            "columnName": "cause_signature_sha256",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "turnLifecycleStatus",
+            "columnName": "turn_lifecycle_status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "walFilePath",
+            "columnName": "wal_file_path",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "frozenSnapshotPath",
+            "columnName": "frozen_snapshot_path",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "recoveryAttempts",
+            "columnName": "recovery_attempts",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "activeWorkAccumulatedMs",
+            "columnName": "active_work_accumulated_ms",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "startedAtEpochMs",
+            "columnName": "started_at_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "completedAtEpochMs",
+            "columnName": "completed_at_epoch_ms",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "turn_uuid"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_agent_turn_ledger_project_uuid_turn_lifecycle_status",
+            "unique": false,
+            "columnNames": [
+              "project_uuid",
+              "turn_lifecycle_status"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_agent_turn_ledger_project_uuid_turn_lifecycle_status` ON `${TABLE_NAME}` (`project_uuid`, `turn_lifecycle_status`)"
+          },
+          {
+            "name": "index_agent_turn_ledger_project_uuid_cause_signature_sha256",
+            "unique": false,
+            "columnNames": [
+              "project_uuid",
+              "cause_signature_sha256"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_agent_turn_ledger_project_uuid_cause_signature_sha256` ON `${TABLE_NAME}` (`project_uuid`, `cause_signature_sha256`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "workspace_projects",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "project_uuid"
+            ],
+            "referencedColumns": [
+              "project_uuid"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "crash_forensics_log",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`incident_id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `occurred_at_epoch_ms` INTEGER NOT NULL, `exit_source` TEXT NOT NULL, `exit_code` INTEGER NOT NULL, `process_pss_kb` INTEGER NOT NULL, `process_rss_kb` INTEGER NOT NULL, `last_trim_memory_level` INTEGER NOT NULL, `interrupted_turn_uuid` TEXT, `cause_signature_sha256` TEXT, `recovery_outcome` TEXT NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "incidentId",
+            "columnName": "incident_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "occurredAtEpochMs",
+            "columnName": "occurred_at_epoch_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "exitSource",
+            "columnName": "exit_source",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "exitCode",
+            "columnName": "exit_code",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "processPssKb",
+            "columnName": "process_pss_kb",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "processRssKb",
+            "columnName": "process_rss_kb",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastTrimMemoryLevel",
+            "columnName": "last_trim_memory_level",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "interruptedTurnUuid",
+            "columnName": "interrupted_turn_uuid",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "causeSignatureSha256",
+            "columnName": "cause_signature_sha256",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "recoveryOutcome",
+            "columnName": "recovery_outcome",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "incident_id"
+          ]
+        }
+      },
+      {
+        "tableName": "autonomous_update_state",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`singleton_id` INTEGER NOT NULL DEFAULT 1, `last_manifest_check_epoch_ms` INTEGER, `active_key_id` TEXT, `rotated_pubkey_hex_nullable` TEXT, `revoked_key_ids_json` TEXT NOT NULL DEFAULT '[]', `active_kill_switches_json` TEXT NOT NULL DEFAULT '[]', `available_version_code` INTEGER, `available_version_name` TEXT, `available_rootfs_schema_version` INTEGER, `rootfs_migration_mode` TEXT, `staged_apk_path` TEXT, `expected_size_bytes` INTEGER, `expected_sha256_hex` TEXT, `http_etag_or_lastmod` TEXT, `install_armed_on_idle` INTEGER NOT NULL DEFAULT 0, `pending_permission_expires_epoch_ms` INTEGER, `last_permission_prompt_epoch_ms` INTEGER, `update_status` TEXT NOT NULL DEFAULT 'IDLE_UP_TO_DATE', PRIMARY KEY(`singleton_id`))",
+        "fields": [
+          {
+            "fieldPath": "singletonId",
+            "columnName": "singleton_id",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          },
+          {
+            "fieldPath": "lastManifestCheckEpochMs",
+            "columnName": "last_manifest_check_epoch_ms",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "activeKeyId",
+            "columnName": "active_key_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "rotatedPubkeyHexNullable",
+            "columnName": "rotated_pubkey_hex_nullable",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "revokedKeyIdsJson",
+            "columnName": "revoked_key_ids_json",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'[]'"
+          },
+          {
+            "fieldPath": "activeKillSwitchesJson",
+            "columnName": "active_kill_switches_json",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'[]'"
+          },
+          {
+            "fieldPath": "availableVersionCode",
+            "columnName": "available_version_code",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "availableVersionName",
+            "columnName": "available_version_name",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "availableRootfsSchemaVersion",
+            "columnName": "available_rootfs_schema_version",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "rootfsMigrationMode",
+            "columnName": "rootfs_migration_mode",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "stagedApkPath",
+            "columnName": "staged_apk_path",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "expectedSizeBytes",
+            "columnName": "expected_size_bytes",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "expectedSha256Hex",
+            "columnName": "expected_sha256_hex",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "httpEtagOrLastmod",
+            "columnName": "http_etag_or_lastmod",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "installArmedOnIdle",
+            "columnName": "install_armed_on_idle",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "pendingPermissionExpiresEpochMs",
+            "columnName": "pending_permission_expires_epoch_ms",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastPermissionPromptEpochMs",
+            "columnName": "last_permission_prompt_epoch_ms",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "updateStatus",
+            "columnName": "update_status",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'IDLE_UP_TO_DATE'"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "singleton_id"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'a496250636951cc21f7100d331a900c5')"
+    ]
+  }
+}
