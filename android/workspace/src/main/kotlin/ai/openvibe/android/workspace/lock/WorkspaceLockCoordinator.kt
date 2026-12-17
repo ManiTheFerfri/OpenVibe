@@ -1,7 +1,11 @@
 package ai.openvibe.android.workspace.lock
 
+import ai.opencode.core.dependencies.AppContext
+import ai.opencode.core.dependencies.DependencyKey
+import ai.opencode.core.dependencies.dependency
 import ai.openvibe.android.core.concurrency.LockLevel
 import ai.openvibe.android.core.concurrency.LockOrderTracker
+import ai.openvibe.android.core.database.OpenVibeCoreDatabase
 import ai.openvibe.android.core.database.PersistedLockOwner
 import ai.openvibe.android.core.time.MonotonicClock
 import ai.openvibe.android.core.time.SystemMonotonicClock
@@ -72,8 +76,13 @@ class WorkspaceLockCoordinator(
     )
     val lockState: StateFlow<WorkspaceLockState> = _lockState.asStateFlow()
 
-    private val _activeLockedProjectUuid = MutableStateFlow(initialRecord?.projectUuid)
+    private val _activeLockedProjectUuid = MutableStateFlow(
+        initialRecord?.projectUuid?.takeIf { it != PersistedLockStore.UPDATE_LEASE_PROJECT_KEY },
+    )
     val activeLockedProjectUuid: StateFlow<String?> = _activeLockedProjectUuid.asStateFlow()
+
+    @Volatile
+    private var activeSessionId: String? = null
 
     private val _targetFileLocks = MutableStateFlow<Map<String, ActiveFileLockDescriptor>>(emptyMap())
     val targetFileLocks: StateFlow<Map<String, ActiveFileLockDescriptor>> = _targetFileLocks.asStateFlow()
@@ -121,23 +130,28 @@ class WorkspaceLockCoordinator(
             _activeLockedProjectUuid.value = projectUuid
             _lockState.value = WorkspaceLockState.FLUSHING_PRE_TURN_USER_EDITS
 
-            if (preTurnGate != null) {
-                val flushResult = preTurnGate.flushRegisteredDirtyBuffers(projectUuid)
-                if (flushResult.isFailure) {
-                    _activeLockedProjectUuid.value = null
-                    _lockState.value = WorkspaceLockState.UNLOCKED_USER_EDITABLE
-                    throw flushResult.exceptionOrNull()!!
+            try {
+                if (preTurnGate != null) {
+                    val flushResult = preTurnGate.flushRegisteredDirtyBuffers(projectUuid)
+                    if (flushResult.isFailure) {
+                        throw flushResult.exceptionOrNull()!!
+                    }
                 }
-            }
 
-            lockStore.persistLock(
-                projectUuid = projectUuid,
-                turnUuid = turnUuid,
-                state = WorkspaceLockState.LOCKED_AGENT_EXCLUSIVE,
-                owner = PersistedLockOwner.AGENT_RUNTIME,
-            )
+                lockStore.persistLock(
+                    projectUuid = projectUuid,
+                    turnUuid = turnUuid,
+                    state = WorkspaceLockState.LOCKED_AGENT_EXCLUSIVE,
+                    owner = PersistedLockOwner.AGENT_RUNTIME,
+                )
+            } catch (t: Throwable) {
+                _activeLockedProjectUuid.value = null
+                _lockState.value = WorkspaceLockState.UNLOCKED_USER_EDITABLE
+                throw t
+            }
             targetFilesMap.clear()
             _targetFileLocks.value = emptyMap()
+            activeSessionId = sessionId
             _lockState.value = WorkspaceLockState.LOCKED_AGENT_EXCLUSIVE
 
             TurnLockToken(
@@ -160,13 +174,15 @@ class WorkspaceLockCoordinator(
         ) {
             return
         }
-        targetFilesMap[relativePath] = ActiveFileLockDescriptor(
-            relativePath = relativePath,
-            accessKind = accessKind,
-            turnUuid = token.turnUuid,
-            updatedAtElapsedMs = clock.elapsedRealtime(),
-        )
-        _targetFileLocks.value = LinkedHashMap(targetFilesMap)
+        synchronized(targetFilesMap) {
+            targetFilesMap[relativePath] = ActiveFileLockDescriptor(
+                relativePath = relativePath,
+                accessKind = accessKind,
+                turnUuid = token.turnUuid,
+                updatedAtElapsedMs = clock.elapsedRealtime(),
+            )
+            _targetFileLocks.value = LinkedHashMap(targetFilesMap)
+        }
     }
 
     suspend fun pauseTurnForManualEdit(
@@ -210,7 +226,7 @@ class WorkspaceLockCoordinator(
             _lockState.value = WorkspaceLockState.LOCKED_AGENT_EXCLUSIVE
             TurnLockToken(
                 projectUuid = projectUuid,
-                sessionId = "resumed",
+                sessionId = activeSessionId ?: "resumed",
                 turnUuid = turnUuid,
                 issuedAtElapsedMs = clock.elapsedRealtime(),
             )
@@ -266,6 +282,7 @@ class WorkspaceLockCoordinator(
             _targetFileLocks.value = emptyMap()
             pauseReconciler.clearSnapshot(token.projectUuid)
             lockStore.clearLock(token.projectUuid)
+            activeSessionId = null
             _activeLockedProjectUuid.value = null
             _lockState.value = WorkspaceLockState.UNLOCKED_USER_EDITABLE
         }
@@ -284,5 +301,22 @@ class WorkspaceLockCoordinator(
             currentLockState = state,
             message = "Manual write to '$relativePath' blocked while workspace is in $state",
         )
+    }
+
+    companion object Key : DependencyKey<WorkspaceLockCoordinator> {
+        override val liveValue: WorkspaceLockCoordinator by lazy {
+            val app = dependency(AppContext)
+            val clock = dependency(MonotonicClock)
+            val store = PersistedLockStore(
+                filesDir = app.filesDir,
+                lockDaoProvider = { dependency(OpenVibeCoreDatabase).workspaceConflictAndLockDao() },
+                clock = clock,
+            )
+            WorkspaceLockCoordinator(
+                lockStore = store,
+                pauseReconciler = PauseAndEditReconciler(app.filesDir, clock),
+                clock = clock,
+            )
+        }
     }
 }

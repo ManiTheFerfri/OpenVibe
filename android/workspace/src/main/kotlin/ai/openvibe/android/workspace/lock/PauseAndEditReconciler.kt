@@ -140,14 +140,21 @@ class PauseAndEditReconciler(
             }
             PauseReconcileChoice.REVERT_TO_PRE_PAUSE -> {
                 val projectDir = workspaceProjectDir(projectUuid)
+                val canonProjectPrefix = projectDir.canonicalPath + File.separator
                 val bDir = backupDir(projectUuid)
                 for (added in report.addedPaths) {
-                    File(projectDir, added).delete()
+                    val target = File(projectDir, added)
+                    val targetCanon = runCatching { target.canonicalPath }.getOrNull() ?: continue
+                    if (targetCanon.startsWith(canonProjectPrefix)) {
+                        target.delete()
+                    }
                 }
                 for (rel in report.modifiedPaths + report.deletedPaths) {
+                    val target = File(projectDir, rel)
+                    val targetCanon = runCatching { target.canonicalPath }.getOrNull() ?: continue
                     val backup = File(bDir, rel)
-                    if (backup.isFile) {
-                        AtomicFilePersistence.writeBytesBlocking(File(projectDir, rel), backup.readBytes())
+                    if (targetCanon.startsWith(canonProjectPrefix) && backup.isFile) {
+                        AtomicFilePersistence.writeBytesBlocking(target, backup.readBytes())
                     }
                 }
                 clearSnapshot(projectUuid)

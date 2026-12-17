@@ -30,9 +30,21 @@ data class PersistedLockStateRecord(
  */
 class PersistedLockStore(
     private val filesDir: File,
-    private val lockDao: WorkspaceConflictAndLockDao? = null,
+    private val lockDaoProvider: () -> WorkspaceConflictAndLockDao?,
     private val clock: MonotonicClock = SystemMonotonicClock(),
 ) {
+    constructor(
+        filesDir: File,
+        lockDao: WorkspaceConflictAndLockDao? = null,
+        clock: MonotonicClock = SystemMonotonicClock(),
+    ) : this(
+        filesDir = filesDir,
+        lockDaoProvider = { lockDao },
+        clock = clock,
+    )
+
+    private val lockDao: WorkspaceConflictAndLockDao?
+        get() = lockDaoProvider()
     val activeLockFile: File
         get() = File(File(filesDir, "runtime"), ACTIVE_LOCK_FILENAME)
 

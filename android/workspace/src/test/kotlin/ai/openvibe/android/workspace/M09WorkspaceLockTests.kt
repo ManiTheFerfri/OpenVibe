@@ -165,6 +165,10 @@ class M09WorkspaceLockTests {
         val lease = coord.acquireUpdateInstallLease().getOrThrow()
         assertEquals(WorkspaceLockState.UPDATE_CONFIRMATION_LEASE, coord.lockState.value)
         assertFalse(coord.isManualEditPermitted)
+        // Cold restart while UPDATE_CONFIRMATION_LEASE is active preserves lease and clears project UUID
+        val rehydratedUnderLease = WorkspaceLockCoordinator(store, reconciler, clock = clock)
+        assertEquals(WorkspaceLockState.UPDATE_CONFIRMATION_LEASE, rehydratedUnderLease.lockState.value)
+        assertEquals(null, rehydratedUnderLease.activeLockedProjectUuid.value)
         coord.releaseUpdateInstallLease(lease)
         assertEquals(WorkspaceLockState.UNLOCKED_USER_EDITABLE, coord.lockState.value)
     }
