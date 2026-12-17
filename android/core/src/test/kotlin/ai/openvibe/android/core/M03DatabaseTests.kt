@@ -349,4 +349,72 @@ class M03DatabaseTests {
             db.close()
         }
     }
+
+    @Test
+    fun storageRetentionPrunerNeverDeletesSharedActiveWalReferencedByRetainedTurn() = runBlocking {
+        val (db, root) = openTestDb()
+        try {
+            val nowMs = 1_800_000_000_000L
+            val clock = TestMonotonicClock(epochMs = nowMs)
+            db.workspaceProjectDao().upsert(
+                WorkspaceProjectEntity(
+                    projectUuid = "proj-shared",
+                    displayName = "SharedWal",
+                    safTreeUri = "content://tree/shared",
+                    rootDocumentId = "primary:Shared",
+                    internalWorkspacePath = File(root, "workspace/proj-shared").absolutePath,
+                    lastOpenedEpochMs = nowMs,
+                ),
+            )
+            val sharedWal = File(root, "snapshots/proj-shared/active_turn.wal").apply {
+                parentFile?.mkdirs()
+                writeText("live-wal-data")
+            }
+            val sharedSnapshot = File(root, "snapshots/proj-shared/frozen_request.snapshot").apply {
+                writeText("live-snapshot-data")
+            }
+            val turnDao = db.agentTurnLedgerDao()
+            // Old expired terminal turn (> 30 days) sharing the project's active_turn.wal path
+            val oldUndo = File(root, "snapshots/proj-shared/undo_staging/turn-old").apply {
+                mkdirs()
+                File(this, "stale.txt").writeText("old")
+            }
+            turnDao.upsert(
+                AgentTurnLedgerEntity(
+                    turnUuid = "turn-old",
+                    projectUuid = "proj-shared",
+                    opencodeSessionId = "ses-1",
+                    causeSignatureSha256 = "cause",
+                    turnLifecycleStatus = TurnLifecycleStatus.COMPLETED,
+                    walFilePath = sharedWal.absolutePath,
+                    frozenSnapshotPath = sharedSnapshot.absolutePath,
+                    startedAtEpochMs = nowMs - 40L * 86_400_000L,
+                    completedAtEpochMs = nowMs - 40L * 86_400_000L,
+                ),
+            )
+            // Currently active turn referencing the same project WAL and snapshot files
+            turnDao.upsert(
+                AgentTurnLedgerEntity(
+                    turnUuid = "turn-live",
+                    projectUuid = "proj-shared",
+                    opencodeSessionId = "ses-1",
+                    causeSignatureSha256 = "cause",
+                    turnLifecycleStatus = TurnLifecycleStatus.ACTIVE,
+                    walFilePath = sharedWal.absolutePath,
+                    frozenSnapshotPath = sharedSnapshot.absolutePath,
+                    startedAtEpochMs = nowMs - 1_000L,
+                ),
+            )
+
+            val summary = StorageRetentionPruner(db, root, clock).pruneAll()
+            assertEquals(1, summary.prunedTurns)
+            assertNull(turnDao.getByUuid("turn-old"))
+            assertNotNull(turnDao.getByUuid("turn-live"))
+            assertFalse("Per-turn undo_staging directory must still be deleted", oldUndo.exists())
+            assertTrue("Shared active_turn.wal referenced by live turn must survive", sharedWal.exists())
+            assertTrue("Shared frozen_request.snapshot referenced by live turn must survive", sharedSnapshot.exists())
+        } finally {
+            db.close()
+        }
+    }
 }

@@ -46,32 +46,49 @@ class StorageRetentionPruner(
         val dao = database.agentTurnLedgerDao()
         val cutoffMs = nowMs - TURN_RETENTION_MS
         val grouped = dao.listTerminalTurnsOrdered().groupBy { it.projectUuid }
-        val toDelete = mutableListOf<AgentTurnLedgerEntity>()
-        for ((_, turns) in grouped) {
+        val toDeleteByProject = mutableMapOf<String, MutableList<AgentTurnLedgerEntity>>()
+        for ((projectUuid, turns) in grouped) {
             turns.forEachIndexed { index, turn ->
                 val ts = turn.completedAtEpochMs ?: turn.startedAtEpochMs
                 if (index >= MAX_TURNS_PER_PROJECT || ts < cutoffMs) {
-                    toDelete.add(turn)
+                    toDeleteByProject.getOrPut(projectUuid) { mutableListOf() }.add(turn)
                 }
             }
         }
         val safelyDeletedTurnUuids = mutableListOf<String>()
-        for (turn in toDelete) {
-            var allFilesGone = true
-            if (turn.walFilePath.isNotBlank()) {
-                val wal = File(turn.walFilePath)
-                if (wal.exists() && !wal.delete()) allFilesGone = false
-            }
-            val snapPath = turn.frozenSnapshotPath
-            if (!snapPath.isNullOrBlank()) {
-                val snap = File(snapPath)
-                if (snap.exists() && !snap.delete()) allFilesGone = false
-            }
-            val turnUndoDir = File(filesDir, "snapshots/${turn.projectUuid}/undo_staging/${turn.turnUuid}")
-            if (turnUndoDir.exists() && !turnUndoDir.deleteRecursively()) allFilesGone = false
-            if (allFilesGone) {
-                onBeforeRowDelete("turn:${turn.turnUuid}")
-                safelyDeletedTurnUuids.add(turn.turnUuid)
+        for ((projectUuid, toDelete) in toDeleteByProject) {
+            val deletingIds = toDelete.map { it.turnUuid }.toSet()
+            val retainedTurns = dao.listForProject(projectUuid).filter { it.turnUuid !in deletingIds }
+            val retainedWalPaths = retainedTurns
+                .mapNotNull { it.walFilePath.takeIf(String::isNotBlank)?.let(::canonicalOrNull) }
+                .toSet()
+            val retainedSnapshotPaths = retainedTurns
+                .mapNotNull { it.frozenSnapshotPath?.takeIf(String::isNotBlank)?.let(::canonicalOrNull) }
+                .toSet()
+
+            for (turn in toDelete) {
+                var allFilesGone = true
+                if (turn.walFilePath.isNotBlank()) {
+                    val wal = File(turn.walFilePath)
+                    val walCanon = canonicalOrNull(turn.walFilePath)
+                    if (walCanon != null && walCanon !in retainedWalPaths && wal.exists() && !wal.delete()) {
+                        allFilesGone = false
+                    }
+                }
+                val snapPath = turn.frozenSnapshotPath
+                if (!snapPath.isNullOrBlank()) {
+                    val snap = File(snapPath)
+                    val snapCanon = canonicalOrNull(snapPath)
+                    if (snapCanon != null && snapCanon !in retainedSnapshotPaths && snap.exists() && !snap.delete()) {
+                        allFilesGone = false
+                    }
+                }
+                val turnUndoDir = File(filesDir, "snapshots/${turn.projectUuid}/undo_staging/${turn.turnUuid}")
+                if (turnUndoDir.exists() && !turnUndoDir.deleteRecursively()) allFilesGone = false
+                if (allFilesGone) {
+                    onBeforeRowDelete("turn:${turn.turnUuid}")
+                    safelyDeletedTurnUuids.add(turn.turnUuid)
+                }
             }
         }
         if (safelyDeletedTurnUuids.isNotEmpty()) {
@@ -97,8 +114,12 @@ class StorageRetentionPruner(
         }
         val safelyDeletedIds = mutableListOf<Long>()
         for (conflict in toDelete) {
-            val backupFile = File(filesDir, "workspace/${conflict.projectUuid}/${conflict.conflictBackupRelativePath}")
-            if (!backupFile.exists() || backupFile.delete()) {
+            val projectRoot = File(filesDir, "workspace/${conflict.projectUuid}")
+            val backupFile = File(projectRoot, conflict.conflictBackupRelativePath)
+            val rootPrefix = runCatching { projectRoot.canonicalPath + File.separator }.getOrNull()
+            val backupCanon = runCatching { backupFile.canonicalPath }.getOrNull()
+            val contained = rootPrefix != null && backupCanon != null && backupCanon.startsWith(rootPrefix)
+            if (!contained || !backupFile.exists() || backupFile.delete()) {
                 onBeforeRowDelete("conflict:${conflict.conflictId}")
                 safelyDeletedIds.add(conflict.conflictId)
             }
@@ -142,6 +163,9 @@ class StorageRetentionPruner(
         }
         return count
     }
+
+    private fun canonicalOrNull(path: String): String? =
+        runCatching { File(path).canonicalPath }.getOrNull()
 
     companion object {
         const val MAX_TURNS_PER_PROJECT = 200

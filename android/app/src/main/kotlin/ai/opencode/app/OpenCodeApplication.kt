@@ -27,6 +27,9 @@ import androidx.compose.foundation.ComposeFoundationFlags
 import androidx.compose.foundation.ExperimentalFoundationApi
 import ai.opencode.core.dependencies.dependency
 import ai.opencode.devtools.DevToolsClient
+import ai.openvibe.android.core.database.OpenVibeCoreDatabase
+import ai.openvibe.android.core.database.StorageRetentionPruner
+import ai.openvibe.android.core.time.MonotonicClock
 import ai.opencode.feature.settings.AppVersion
 import ai.opencode.feature.system.liveactivity.DictationLiveActivityClient
 import ai.opencode.feature.system.liveactivity.SessionLiveActivityClient
@@ -141,6 +144,16 @@ class OpenCodeApplication : Application(), Configuration.Provider {
         launchScope.launch(Dispatchers.IO) { voiceCallLog.recoverInterrupted() }
         // Remembered image shapes are read off the main thread.
         AgentImageSizeCache.live.warm()
+        // Run file-before-row retention cleanup off the main thread at startup.
+        launchScope.launch(Dispatchers.IO) {
+            runCatching {
+                StorageRetentionPruner(
+                    database = dependency(OpenVibeCoreDatabase),
+                    filesDir = filesDir,
+                    clock = dependency(MonotonicClock),
+                ).pruneAll()
+            }
+        }
         launchScope.launch {
             AppPhases.phases().collect { phase ->
                 if (phase == AppPhase.Background) launch(Dispatchers.IO) { voiceCallLog.persistOpenCalls() }
