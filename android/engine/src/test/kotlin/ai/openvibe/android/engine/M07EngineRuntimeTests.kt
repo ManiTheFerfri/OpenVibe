@@ -1,6 +1,8 @@
 package ai.openvibe.android.engine
 
 import ai.openvibe.android.core.preferences.ApiProfile
+import ai.openvibe.android.core.thermal.ThermalMitigationDirectives
+import ai.openvibe.android.core.thermal.ThermalMitigationRegistry
 import ai.openvibe.android.core.time.TestMonotonicClock
 import ai.openvibe.android.engine.ipc.LoopbackPortAllocator
 import ai.openvibe.android.engine.runtime.DnsResolverSynchronizer
@@ -171,6 +173,22 @@ class M07EngineRuntimeTests {
         assertEquals(512L * 1024 * 1024, ProotCommandSpecificationBuilder.computeMemoryCaps(4L * 1024 * 1024 * 1024, 0).jscRamBytes)
         assertEquals(384L * 1024 * 1024, ProotCommandSpecificationBuilder.computeMemoryCaps(4L * 1024 * 1024 * 1024, 3).jscRamBytes)
         assertEquals(1536L * 1024 * 1024, ProotCommandSpecificationBuilder.computeMemoryCaps(12L * 1024 * 1024 * 1024, 0).jscRamBytes)
+
+        // M14 Critical thermal mitigation injects OPENVIBE_MAX_TEST_WORKERS=1 into guest env
+        assertFalse(spec.args.contains("OPENVIBE_MAX_TEST_WORKERS=1"))
+        try {
+            ThermalMitigationRegistry.update(ThermalMitigationDirectives.CRITICAL)
+            val criticalSpec = builder.buildLaunchSpec(
+                activeProjectUuid = "proj-1",
+                synthesizedConfig = cfg,
+                opencodePassword = "pw-secure-value",
+                proxyToken = "tok-1",
+                totalRamBytes = 6L * 1024 * 1024 * 1024,
+            )
+            assertTrue(criticalSpec.args.contains("OPENVIBE_MAX_TEST_WORKERS=1"))
+        } finally {
+            ThermalMitigationRegistry.reset()
+        }
     }
 
     @Test

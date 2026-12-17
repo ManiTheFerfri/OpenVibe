@@ -2,6 +2,7 @@ package ai.openvibe.android.engine.runtime
 
 import android.os.Build
 import android.system.Os
+import ai.openvibe.android.core.thermal.ThermalMitigationRegistry
 import ai.openvibe.android.engine.bootstrap.ProotSeccompSelfTester
 import java.io.File
 import java.security.SecureRandom
@@ -52,6 +53,7 @@ class ProotCommandSpecificationBuilder(
         oomKillCount: Int = 0,
         disableSeccompCompat: Boolean = false,
         useLifelineStdinDup: Boolean = true,
+        thermalEnvOverrides: Map<String, String> = ThermalMitigationRegistry.directives.value.guestEnvOverrides,
     ): ProotLaunchSpec {
         val projectUuid = activeProjectUuid?.trim().orEmpty()
         require(projectUuid.isNotEmpty() && !projectUuid.contains('/') && !projectUuid.contains("..")) {
@@ -181,6 +183,11 @@ class ProotCommandSpecificationBuilder(
             add("OPENVIBE_BRIDGE_DIR=/run/openvibe-bridge")
             add("OPENVIBE_BRIDGE_SOCK=/run/openvibe-bridge/opencode.sock")
             add("OPENVIBE_LIFELINE_FD=3")
+            for ((key, value) in thermalEnvOverrides.toSortedMap()) {
+                if (key.isNotBlank()) {
+                    add("$key=$value")
+                }
+            }
 
             if (useLifelineStdinDup) {
                 // Bind parent ProcessBuilder stdin pipe onto FD 3 so kernel closes FD 3 on JVM death

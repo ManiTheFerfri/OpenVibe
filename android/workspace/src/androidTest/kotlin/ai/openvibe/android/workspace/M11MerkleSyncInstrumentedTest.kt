@@ -3,6 +3,8 @@ package ai.openvibe.android.workspace
 import ai.openvibe.android.core.database.OpenVibeCoreDatabase
 import ai.openvibe.android.core.database.SafDeltaEventKind
 import ai.openvibe.android.core.database.WorkspaceProjectEntity
+import ai.openvibe.android.core.thermal.ThermalMitigationDirectives
+import ai.openvibe.android.core.thermal.ThermalMitigationRegistry
 import ai.openvibe.android.workspace.lock.PauseAndEditReconciler
 import ai.openvibe.android.workspace.lock.PersistedLockStore
 import ai.openvibe.android.workspace.lock.WorkspaceLockCoordinator
@@ -138,6 +140,15 @@ class M11MerkleSyncInstrumentedTest {
             assertEquals(1, res2.pushedCount)
             assertEquals(11L, File(safMirrorDir, "App.kt").length())
             assertEquals(0, deferredQueue.peekAll(projectUuid).size)
+
+            // M14 Critical thermal mitigation pauses background inbound SAF sync
+            try {
+                ThermalMitigationRegistry.update(ThermalMitigationDirectives.CRITICAL)
+                val pausedRes = engine.reconcileProject(project, isBackgroundInbound = true).getOrThrow()
+                assertTrue(pausedRes.pausedByThermalMitigation)
+            } finally {
+                ThermalMitigationRegistry.reset()
+            }
 
             // 2. Divergent conflict: both internal & SAF modify App.kt differently -> internal .external-conflict-* created + Room row inserted
             appFile.writeText("agent change\n")

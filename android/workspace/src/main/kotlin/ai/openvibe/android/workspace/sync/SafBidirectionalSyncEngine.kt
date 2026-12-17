@@ -2,6 +2,7 @@ package ai.openvibe.android.workspace.sync
 
 import ai.openvibe.android.core.concurrency.LockLevel
 import ai.openvibe.android.core.concurrency.LockOrderTracker
+import ai.openvibe.android.core.thermal.ThermalMitigationRegistry
 import ai.openvibe.android.core.database.JournalEntryKind
 import ai.openvibe.android.core.database.JournalPolicyStatus
 import ai.openvibe.android.core.database.SyncJournalAndCacheDao
@@ -39,6 +40,7 @@ data class SyncFlushSummary(
     val caseCollisionCount: Int = 0,
     val failedVerifyCount: Int = 0,
     val deferredWhileLocked: Boolean = false,
+    val pausedByThermalMitigation: Boolean = false,
 )
 
 class SymlinkEscapeException(message: String) : SecurityException(message)
@@ -196,6 +198,9 @@ class SafBidirectionalSyncEngine(
     private val deferredQueue: DeferredSafDeltaQueue? = null,
     private val clock: MonotonicClock = SystemMonotonicClock(),
     private val writeRetryDelaysMs: List<Long> = listOf(1_000L, 2_000L, 4_000L),
+    private val isBackgroundInboundSafPaused: () -> Boolean = {
+        ThermalMitigationRegistry.directives.value.pauseBackgroundInboundSafSync
+    },
 ) {
     private val syncMutex = Mutex()
     private val serialDispatcher = Dispatchers.IO.limitedParallelism(1)
@@ -203,9 +208,13 @@ class SafBidirectionalSyncEngine(
     suspend fun reconcileProject(
         project: WorkspaceProjectEntity,
         gitignoreBuildDistPatterns: Set<String> = emptySet(),
+        isBackgroundInbound: Boolean = false,
     ): Result<SyncFlushSummary> = withContext(serialDispatcher) {
         runCatching {
             LockOrderTracker.withOrderedLock(LockLevel.LEVEL_4_SERIAL_IO_LANE, syncMutex) {
+                if (isBackgroundInbound && isBackgroundInboundSafPaused()) {
+                    return@withOrderedLock SyncFlushSummary(pausedByThermalMitigation = true)
+                }
                 val curLock = lockCoordinator?.lockState?.value ?: WorkspaceLockState.UNLOCKED_USER_EDITABLE
                 if (curLock == WorkspaceLockState.LOCKED_AGENT_EXCLUSIVE) {
                     registry?.setTelemetryState(SafSyncTelemetryState.DEFERRED_LOCKED)
