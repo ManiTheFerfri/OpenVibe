@@ -7,6 +7,7 @@ import ai.openvibe.android.core.database.WorkspaceProjectDao
 import ai.openvibe.android.workspace.lock.WorkspaceLockCoordinator
 import ai.openvibe.android.workspace.lock.WorkspaceLockState
 import java.io.File
+import java.nio.file.Files
 import java.util.Locale
 
 enum class HeavyEnableResultStatus {
@@ -189,6 +190,7 @@ class HeavyDependencyPolicyController(
         val DEFAULT_HEAVY_MULTI_SEGMENT_PATHS: Set<String> = setOf(
             ".yarn/cache",
             ".yarn/unplugged",
+            ".git/objects",
         )
 
         fun isAlwaysInternalEphemeral(relativePath: String, name: String): Boolean {
@@ -242,6 +244,7 @@ class HeavyDependencyPolicyController(
             fun walk(dir: File, relPrefix: String, insideHeavy: Boolean) {
                 val children = dir.listFiles() ?: return
                 for (c in children) {
+                    if (Files.isSymbolicLink(c.toPath())) continue
                     val rel = if (relPrefix.isEmpty()) c.name else "$relPrefix/${c.name}"
                     if (c.isDirectory) {
                         val nextHeavy = insideHeavy || isExcludedDirectory(rel, c.name, setOf("dist", "build"))

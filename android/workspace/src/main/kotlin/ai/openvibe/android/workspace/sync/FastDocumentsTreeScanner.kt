@@ -147,8 +147,15 @@ class FastDocumentsTreeScanner(
                 throw err
             }
             for (child in rawChildren) {
-                val relPath = if (current.relPrefix.isEmpty()) child.displayName else "${current.relPrefix}/${child.displayName}"
-                if (HeavyDependencyPolicyController.isAlwaysInternalEphemeral(relPath, child.displayName)) {
+                val segment = child.displayName
+                if (segment.isBlank() || segment == ".") {
+                    continue
+                }
+                if (!isSafeSingleSegmentName(segment)) {
+                    throw SecurityException("Unsafe SAF displayName '$segment' under parent '${current.documentId}'")
+                }
+                val relPath = if (current.relPrefix.isEmpty()) segment else "${current.relPrefix}/$segment"
+                if (HeavyDependencyPolicyController.isAlwaysInternalEphemeral(relPath, segment)) {
                     continue
                 }
                 val resolvedChild = child.copy(relativePath = relPath, parentDocumentId = current.documentId)
@@ -192,5 +199,23 @@ class FastDocumentsTreeScanner(
             durationMs = durationMs,
             directoryCacheEntries = cacheEntries,
         )
+    }
+
+    companion object {
+        fun isSafeSingleSegmentName(name: String): Boolean {
+            if (name.isBlank() || name == "." || name == "..") return false
+            if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\u0000') >= 0) {
+                return false
+            }
+            return true
+        }
+
+        fun isSafeRelativePath(relativePath: String): Boolean {
+            if (relativePath.isBlank() || relativePath.startsWith('/') || relativePath.indexOf('\\') >= 0 || relativePath.indexOf('\u0000') >= 0) {
+                return false
+            }
+            val segments = relativePath.split('/')
+            return segments.isNotEmpty() && segments.all { isSafeSingleSegmentName(it) }
+        }
     }
 }

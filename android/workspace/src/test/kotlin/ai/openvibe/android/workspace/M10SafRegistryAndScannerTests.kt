@@ -198,4 +198,72 @@ class M10SafRegistryAndScannerTests {
         val blockedRes = policy.setHeavyDependencySyncEnabled("proj-heavy", enabled = true, confirmedLargeSubtree = true).getOrThrow()
         assertEquals(HeavyEnableResultStatus.BLOCKED_WORKSPACE_LOCKED, blockedRes.status)
     }
+
+    @Test
+    fun hostileSafDisplayNameTraversalRejectedGitObjectsPrunedAndActiveProjectRemovalBlocked(): Unit = runBlocking {
+        val filesDir = tempDir.newFolder("m10_sec")
+        val treeUri = Uri.parse("content://com.android.externalstorage.documents/tree/primary%3ASecApp")
+
+        val traversalScanner = FastDocumentsTreeScanner(
+            SafChildrenQueryDelegate { _, parentDocId ->
+                if (parentDocId == "doc:root") {
+                    listOf(
+                        SafDocumentNode(
+                            documentId = "doc:evil",
+                            displayName = "../outside.sh",
+                            mimeType = "text/plain",
+                            lastModifiedEpochMs = 1_000L,
+                            sizeBytes = 12L,
+                            relativePath = "../outside.sh",
+                            parentDocumentId = parentDocId,
+                        ),
+                    )
+                } else {
+                    emptyList()
+                }
+            },
+        )
+        try {
+            traversalScanner.scanTree("proj-sec", treeUri, "doc:root", syncHeavyDependencies = false)
+            fail("Expected SecurityException for hostile SAF displayName traversal")
+        } catch (_: SecurityException) {
+        }
+
+        val gitScanner = FastDocumentsTreeScanner(
+            SafChildrenQueryDelegate { _, parentDocId ->
+                when (parentDocId) {
+                    "doc:root" -> listOf(
+                        SafDocumentNode("doc:git", ".git", DocumentsContract.Document.MIME_TYPE_DIR, 1_000L, 0L, ".git", parentDocId),
+                        SafDocumentNode("doc:env", ".env", "text/plain", 1_000L, 4L, ".env", parentDocId),
+                    )
+                    "doc:git" -> listOf(
+                        SafDocumentNode("doc:gitobj", "objects", DocumentsContract.Document.MIME_TYPE_DIR, 1_000L, 0L, ".git/objects", parentDocId),
+                        SafDocumentNode("doc:githead", "HEAD", "text/plain", 1_000L, 20L, ".git/HEAD", parentDocId),
+                    )
+                    else -> emptyList()
+                }
+            },
+        )
+        val gitScan = gitScanner.scanTree("proj-sec", treeUri, "doc:root", syncHeavyDependencies = false)
+        assertTrue(".git/objects must be pruned by default", ".git/objects" in gitScan.prunedExcludedDirs)
+        assertTrue(".env must be preserved", gitScan.files.any { it.relativePath == ".env" })
+
+        val coord = WorkspaceLockCoordinator(PersistedLockStore(filesDir), PauseAndEditReconciler(filesDir))
+        val registry = SafProjectRegistry(
+            filesDir = filesDir,
+            grantAccess = object : PersistedUriGrantAccess {
+                override fun listPersistedTreeUris(): List<Uri> = emptyList()
+                override fun takePersistableReadWrite(uri: Uri) = Unit
+                override fun releasePersistableReadWrite(uri: Uri) = Unit
+                override fun supportsDirectoryCreate(treeUri: Uri): Boolean = true
+            },
+            lockCoordinator = coord,
+        )
+        coord.acquireForAgentTurn("proj-sec", "s1", "t1").getOrThrow()
+        try {
+            registry.removeProject("proj-sec")
+            fail("Expected IllegalStateException when removing a workspace locked by an active turn")
+        } catch (_: IllegalStateException) {
+        }
+    }
 }

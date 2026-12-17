@@ -4,6 +4,8 @@ import ai.openvibe.android.core.database.WorkspaceProjectDao
 import ai.openvibe.android.core.database.WorkspaceProjectEntity
 import ai.openvibe.android.core.time.MonotonicClock
 import ai.openvibe.android.core.time.SystemMonotonicClock
+import ai.openvibe.android.workspace.lock.WorkspaceLockCoordinator
+import ai.openvibe.android.workspace.lock.WorkspaceLockState
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
@@ -94,6 +96,7 @@ class SafProjectRegistry(
     private val contentResolver: ContentResolver? = null,
     private val clock: MonotonicClock = SystemMonotonicClock(),
     private val userManagerProvider: () -> UserManager? = { null },
+    private val lockCoordinator: WorkspaceLockCoordinator? = null,
 ) {
     private val _syncTelemetry = MutableStateFlow(SafSyncTelemetryState.IDLE_IN_SYNC)
     val syncTelemetry: StateFlow<SafSyncTelemetryState> = _syncTelemetry.asStateFlow()
@@ -148,6 +151,12 @@ class SafProjectRegistry(
     }
 
     suspend fun removeProject(projectUuid: String) {
+        if (lockCoordinator != null &&
+            lockCoordinator.lockState.value != WorkspaceLockState.UNLOCKED_USER_EDITABLE &&
+            lockCoordinator.activeLockedProjectUuid.value == projectUuid
+        ) {
+            throw IllegalStateException("Cannot remove project '$projectUuid' while workspace lock is ${lockCoordinator.lockState.value}")
+        }
         val project = projectDao?.getByUuid(projectUuid)
         if (project != null) {
             grantAccess.releasePersistableReadWrite(Uri.parse(project.safTreeUri))
@@ -210,6 +219,9 @@ class SafProjectRegistry(
             }
 
             var totalRawBytes = 0L
+            val targetZipCanon = runCatching { targetZipFile?.canonicalPath }.getOrNull()
+            val visitedDirs = HashSet<String>()
+            runCatching { wsRoot.canonicalPath }.getOrNull()?.let { visitedDirs.add(it) }
             outStream.use { rawOut ->
                 ZipOutputStream(BufferedOutputStream(rawOut)).use { zos ->
                     fun walkAndZip(dir: File, relPrefix: String) {
@@ -219,15 +231,27 @@ class SafProjectRegistry(
                             if (HeavyDependencyPolicyController.isAlwaysInternalEphemeral(rel, child.name)) {
                                 continue
                             }
+                            if (targetZipCanon != null && runCatching { child.canonicalPath }.getOrNull() == targetZipCanon) {
+                                continue
+                            }
                             val lstat = runCatching { Os.lstat(child.absolutePath) }.getOrNull()
-                            if (lstat != null && OsConstants.S_ISLNK(lstat.st_mode)) {
+                            val isSymlink = lstat != null && OsConstants.S_ISLNK(lstat.st_mode)
+                            if (isSymlink) {
                                 val targetCanon = runCatching { child.canonicalPath }.getOrNull()
                                 if (targetCanon == null || !targetCanon.startsWith(canonRoot + File.separator)) {
                                     // Never follow symlinks escaping internal workspace during Export-ZIP
                                     continue
                                 }
+                                if (child.isDirectory) {
+                                    // Never traverse symlinked directories in Export-ZIP (prevents symlink cycles)
+                                    continue
+                                }
                             }
                             if (child.isDirectory) {
+                                val childCanon = runCatching { child.canonicalPath }.getOrNull() ?: continue
+                                if (!visitedDirs.add(childCanon)) {
+                                    continue
+                                }
                                 if (!includeHeavyDirs && HeavyDependencyPolicyController.isExcludedDirectory(
                                         relativePath = rel,
                                         dirName = child.name,
