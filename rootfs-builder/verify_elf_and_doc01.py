@@ -11,6 +11,7 @@ M04 Host Verification Gate:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -173,10 +174,20 @@ def list_tar_entries(tar_zst: Path) -> list[str]:
         errors="replace",
         stderr=subprocess.STDOUT,
     )
-    return [line.lstrip("./") for line in out.splitlines()]
+    return [line.removeprefix("./") for line in out.splitlines()]
 
 
 def check_rootfs(tar_zst: Path, abi: str, llvm_readelf: str, tmp_root: Path) -> int:
+    meta_path = tar_zst.with_suffix("").with_suffix(".meta")
+    if not meta_path.is_file():
+        raise AssertionError(f"Missing sibling metadata file for {tar_zst.name}: {meta_path}")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    actual_sha = hashlib.sha256(tar_zst.read_bytes()).hexdigest()
+    if meta.get("compressed_sha256_hex") != actual_sha:
+        raise AssertionError(
+            f"{meta_path.name} compressed_sha256_hex={meta.get('compressed_sha256_hex')} "
+            f"does not match actual SHA-256={actual_sha}"
+        )
     entries = list_tar_entries(tar_zst)
     entry_set = set(entries)
 
