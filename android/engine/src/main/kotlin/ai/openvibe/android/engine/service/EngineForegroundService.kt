@@ -50,6 +50,7 @@ class EngineForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        EngineControlBridge.setForegroundServiceActive(true)
         telemetryController = TelemetryNotificationController(this)
         telemetryController?.ensureChannelsCreated()
     }
@@ -84,6 +85,7 @@ class EngineForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        EngineControlBridge.setForegroundServiceActive(false)
         observeJob?.cancel()
         heartbeatJob?.cancel()
         releaseLocksQuietly()

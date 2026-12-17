@@ -164,4 +164,17 @@ class M14ThermalMonitorTests {
         assertFalse(repo.uiSnapshot.value.isSnoozed)
         assertTrue(repo.uiSnapshot.value.isBannerVisible)
     }
+
+    @Test
+    fun criticalTransitionSignalsCacheTrimRegistryAndIdempotentRegistryReset() {
+        val repo = ThermalMonitorRepository(
+            context = null,
+            onCacheTrimRequested = { ThermalMitigationRegistry.requestCacheTrim() },
+        )
+        assertEquals(0L, ThermalMitigationRegistry.cacheTrimRequests.value)
+        repo.onBatteryChanged(tempTenthsC = 465)
+        assertEquals(1L, ThermalMitigationRegistry.cacheTrimRequests.value)
+        repo.onBatteryChanged(tempTenthsC = 470) // remains CRITICAL -> no redundant trim storm
+        assertEquals(1L, ThermalMitigationRegistry.cacheTrimRequests.value)
+    }
 }

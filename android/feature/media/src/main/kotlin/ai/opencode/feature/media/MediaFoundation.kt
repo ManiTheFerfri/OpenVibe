@@ -195,6 +195,10 @@ class DecodedImageCache(
         memory[memoryKey(source)] = MemoryCache.Value(image.asImage())
     }
 
+    fun trimMemory() {
+        memory.clear()
+    }
+
     companion object Key : DependencyKey<DecodedImageCache> {
         override val liveValue: DecodedImageCache by lazy {
             DecodedImageCache(checkNotNull(SingletonImageLoader.get(dependency(AppContext)).memoryCache))

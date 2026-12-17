@@ -39,11 +39,19 @@ object ThermalMitigationRegistry {
     private val _directives = MutableStateFlow(ThermalMitigationDirectives.NOMINAL)
     val directives: StateFlow<ThermalMitigationDirectives> = _directives.asStateFlow()
 
+    private val _cacheTrimRequests = MutableStateFlow(0L)
+    val cacheTrimRequests: StateFlow<Long> = _cacheTrimRequests.asStateFlow()
+
     fun update(directives: ThermalMitigationDirectives) {
         _directives.value = directives
     }
 
+    fun requestCacheTrim() {
+        _cacheTrimRequests.value = _cacheTrimRequests.value + 1L
+    }
+
     fun reset() {
         _directives.value = ThermalMitigationDirectives.NOMINAL
+        _cacheTrimRequests.value = 0L
     }
 }

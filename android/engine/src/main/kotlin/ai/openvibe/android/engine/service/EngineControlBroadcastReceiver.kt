@@ -7,6 +7,9 @@ import android.content.Intent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 interface EngineControlCommandHandler {
@@ -30,6 +33,13 @@ object EngineControlBridge {
     @Volatile
     var postUpdateMigrationHandler: (suspend () -> Unit)? = null
 
+    private val _isForegroundServiceActive = MutableStateFlow(false)
+    val isForegroundServiceActive: StateFlow<Boolean> = _isForegroundServiceActive.asStateFlow()
+
+    fun setForegroundServiceActive(active: Boolean) {
+        _isForegroundServiceActive.value = active
+    }
+
     @Volatile
     var ignoredStaleIntentsCount: Int = 0
         internal set
@@ -42,6 +52,7 @@ object EngineControlBridge {
         ignoredStaleIntentsCount = 0
         lastHandledAction = null
         postUpdateMigrationHandler = null
+        _isForegroundServiceActive.value = false
     }
 }
 

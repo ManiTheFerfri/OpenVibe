@@ -1,5 +1,8 @@
 package ai.openvibe.android.thermal
 
+import ai.opencode.core.dependencies.AppContext
+import ai.opencode.core.dependencies.DependencyKey
+import ai.opencode.core.dependencies.dependency
 import ai.openvibe.android.core.thermal.ThermalMitigationDirectives
 import ai.openvibe.android.core.thermal.ThermalMitigationRegistry
 import ai.openvibe.android.core.time.MonotonicClock
@@ -355,7 +358,15 @@ class ThermalMonitorRepository(
     private fun normalizeHeadroom(raw: Float): Float =
         if (raw.isNaN() || raw <= 0f) Float.NaN else raw
 
-    companion object {
+    companion object Key : DependencyKey<ThermalMonitorRepository> {
+        override val liveValue: ThermalMonitorRepository by lazy {
+            ThermalMonitorRepository(
+                context = dependency(AppContext),
+                onCacheTrimRequested = { ThermalMitigationRegistry.requestCacheTrim() },
+            )
+        }
+        override val testValue: ThermalMonitorRepository get() = ThermalMonitorRepository(context = null)
+
         const val MIN_VALID_TEMP_TENTHS_C: Int = -200
         const val MAX_VALID_TEMP_TENTHS_C: Int = 850
 

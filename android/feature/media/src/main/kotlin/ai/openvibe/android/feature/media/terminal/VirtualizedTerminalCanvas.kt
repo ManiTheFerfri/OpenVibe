@@ -4,6 +4,8 @@ import ai.opencode.core.ui.LtrCodeSubtree
 import ai.opencode.core.ui.OpenCodeFonts
 import ai.opencode.core.ui.OpenCodeTextStyles
 import ai.opencode.core.ui.OpenCodeTheme
+import ai.openvibe.android.core.thermal.ThermalMitigationDirectives
+import ai.openvibe.android.core.thermal.ThermalMitigationRegistry
 import ai.openvibe.android.core.time.MonotonicClock
 import ai.openvibe.android.core.time.SystemMonotonicClock
 import ai.openvibe.android.ui.state.UiHarnessConstants
@@ -110,7 +112,10 @@ fun VirtualizedTerminalCanvas(
                 lastCount = latest.lines.size
                 lastAlt = latest.alternateScreenActive
             }
-            delay(UiHarnessConstants.TERMINAL_FRAME_COALESCE_MS)
+            val targetFps = ThermalMitigationRegistry.directives.value.throttleTerminalFps
+                .coerceIn(1, ThermalMitigationDirectives.DEFAULT_TERMINAL_FPS)
+            val coalesceMs = (1_000L / targetFps).coerceAtLeast(UiHarnessConstants.TERMINAL_FRAME_COALESCE_MS)
+            delay(coalesceMs)
         }
     }
 

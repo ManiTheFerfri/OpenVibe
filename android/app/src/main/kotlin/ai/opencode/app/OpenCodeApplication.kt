@@ -7,6 +7,7 @@ import ai.opencode.core.log.AppLog
 import ai.opencode.core.scene.ActiveScene
 import ai.opencode.devtools.DevTools
 import ai.opencode.feature.media.AgentImageSizeCache
+import ai.opencode.feature.media.DecodedImageCache
 import ai.opencode.feature.session.AgentActivityLedger
 import ai.opencode.feature.transcript.markdown.withMarkdownStream
 import ai.opencode.server.EventBatcherHooks
@@ -29,7 +30,10 @@ import ai.opencode.core.dependencies.dependency
 import ai.opencode.devtools.DevToolsClient
 import ai.openvibe.android.core.database.OpenVibeCoreDatabase
 import ai.openvibe.android.core.database.StorageRetentionPruner
+import ai.openvibe.android.core.thermal.ThermalMitigationRegistry
 import ai.openvibe.android.core.time.MonotonicClock
+import ai.openvibe.android.engine.service.EngineControlBridge
+import ai.openvibe.android.thermal.ThermalMonitorRepository
 import ai.openvibe.android.workspace.lock.WorkspaceLockCoordinator
 import ai.opencode.feature.settings.AppVersion
 import ai.opencode.feature.system.liveactivity.DictationLiveActivityClient
@@ -161,6 +165,29 @@ class OpenCodeApplication : Application(), Configuration.Provider {
         launchScope.launch {
             AppPhases.phases().collect { phase ->
                 if (phase == AppPhase.Background) launch(Dispatchers.IO) { voiceCallLog.persistOpenCalls() }
+            }
+        }
+        val thermalMonitor = dependency(ThermalMonitorRepository)
+        val decodedImages = dependency(DecodedImageCache)
+        launchScope.launch {
+            kotlinx.coroutines.flow.combine(
+                AppPhases.phases(),
+                EngineControlBridge.isForegroundServiceActive,
+            ) { phase, serviceActive ->
+                phase == AppPhase.Active || serviceActive
+            }.collect { shouldMonitor ->
+                if (shouldMonitor) {
+                    thermalMonitor.start()
+                } else {
+                    thermalMonitor.stop()
+                }
+            }
+        }
+        launchScope.launch {
+            ThermalMitigationRegistry.cacheTrimRequests.collect { seq ->
+                if (seq > 0L) {
+                    runCatching { decodedImages.trimMemory() }
+                }
             }
         }
     }
