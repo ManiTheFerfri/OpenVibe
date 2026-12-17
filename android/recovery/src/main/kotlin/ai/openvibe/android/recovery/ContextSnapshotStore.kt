@@ -343,7 +343,10 @@ class ContextSnapshotStore(
                     }
                     val expectedCrc = dis.readInt()
                     offset += 8L
-                    if (recordLen <= 1 + AndroidKeyStoreCipherBackend.IV_BYTES + 16 || offset + recordLen > fileLen) {
+                    if (recordLen <= 1 + AndroidKeyStoreCipherBackend.IV_BYTES + 16 ||
+                        recordLen > MAX_WAL_FRAME_BYTES ||
+                        offset + recordLen > fileLen
+                    ) {
                         truncatedFrames++
                         break
                     }
@@ -502,7 +505,7 @@ class ContextSnapshotStore(
                 val len = dis.readInt()
                 dis.readInt()
                 remaining -= 8L
-                if (len <= 0 || len.toLong() > remaining) break
+                if (len <= 0 || len > MAX_WAL_FRAME_BYTES || len.toLong() > remaining) break
                 var skipped = 0L
                 while (skipped < len) {
                     val s = dis.skip(len - skipped)
@@ -528,5 +531,6 @@ class ContextSnapshotStore(
 
         private const val MAX_REASONING_CHARS = 4_000
         private const val TOOL_RESULT_HALF_CAP = 2_000
+        private const val MAX_WAL_FRAME_BYTES = 16 * 1024 * 1024
     }
 }

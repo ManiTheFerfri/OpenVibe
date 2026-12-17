@@ -403,6 +403,12 @@ class LmkdRecoveryCoordinator(
 
         val handleResult = onEnsureDaemonReady(projectUuid)
         val handle = handleResult.getOrElse { err ->
+            recordCrashForensics(
+                forensics = forensics,
+                turnUuid = turnUuid,
+                causeSha = transcript?.turnInitiated?.causeSignatureSha256,
+                outcome = CrashRecoveryOutcome.MANUAL_PROMPTED,
+            )
             return LmkdRecoverySnapshot(
                 state = LmkdRecoveryState.AWAITING_MANUAL_USER_RESUME_OR_HALTED_LOOP,
                 projectUuid = projectUuid,
@@ -420,13 +426,32 @@ class LmkdRecoveryCoordinator(
             // Merge WAL orphans with any read-only DB running parts for exact settlement
             val orphansToSettle = buildMergedOrphanList(audit.allOrphanedTools, dbReport)
             if (orphansToSettle.isNotEmpty()) {
-                sqliteInspector.settleOrphanedToolsViaApi(
+                val settleRes = sqliteInspector.settleOrphanedToolsViaApi(
                     transport = handle.transport,
                     server = handle.server,
                     sessionId = sessionId,
                     turnUuid = turnUuid.orEmpty(),
                     orphans = orphansToSettle,
-                ).getOrThrow()
+                )
+                settleRes.exceptionOrNull()?.let { err ->
+                    recordCrashForensics(
+                        forensics = forensics,
+                        turnUuid = turnUuid,
+                        causeSha = transcript?.turnInitiated?.causeSignatureSha256,
+                        outcome = CrashRecoveryOutcome.MANUAL_PROMPTED,
+                    )
+                    return LmkdRecoverySnapshot(
+                        state = LmkdRecoveryState.AWAITING_MANUAL_USER_RESUME_OR_HALTED_LOOP,
+                        projectUuid = projectUuid,
+                        turnUuid = turnUuid,
+                        forensics = forensics,
+                        auditResult = audit,
+                        dbReport = dbReport,
+                        attemptsForCause = nextAttempt,
+                        ramStepDownFactor = factor,
+                        haltedReason = "Synthetic orphan settlement failed: ${err.message}",
+                    )
+                }
             }
             if (transcript != null) {
                 val continuationPrompt = promptBuilder.buildFiveClauseEnvelope(
@@ -435,12 +460,31 @@ class LmkdRecoveryCoordinator(
                     audit = audit,
                     dbReport = dbReport,
                 )
-                sqliteInspector.sendSyntheticContinuation(
+                val contRes = sqliteInspector.sendSyntheticContinuation(
                     transport = handle.transport,
                     server = handle.server,
                     sessionId = sessionId,
                     promptText = continuationPrompt,
-                ).getOrThrow()
+                )
+                contRes.exceptionOrNull()?.let { err ->
+                    recordCrashForensics(
+                        forensics = forensics,
+                        turnUuid = turnUuid,
+                        causeSha = transcript.turnInitiated?.causeSignatureSha256,
+                        outcome = CrashRecoveryOutcome.MANUAL_PROMPTED,
+                    )
+                    return LmkdRecoverySnapshot(
+                        state = LmkdRecoveryState.AWAITING_MANUAL_USER_RESUME_OR_HALTED_LOOP,
+                        projectUuid = projectUuid,
+                        turnUuid = turnUuid,
+                        forensics = forensics,
+                        auditResult = audit,
+                        dbReport = dbReport,
+                        attemptsForCause = nextAttempt,
+                        ramStepDownFactor = factor,
+                        haltedReason = "Synthetic continuation dispatch failed: ${err.message}",
+                    )
+                }
             }
         }
 

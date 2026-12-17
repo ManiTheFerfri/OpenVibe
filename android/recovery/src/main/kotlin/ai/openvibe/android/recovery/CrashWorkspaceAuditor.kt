@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
+import java.nio.file.Files
 import java.security.MessageDigest
 
 enum class RecoveryGateDecision {
@@ -204,20 +205,22 @@ class CrashWorkspaceAuditor(
     ): List<String> {
         if (!workspaceRoot.isDirectory) return emptyList()
         val deleted = ArrayList<String>()
-        val canonPrefix = workspaceRoot.path + File.separator
-        workspaceRoot.walkTopDown().forEach { file ->
-            if (!file.isFile) return@forEach
-            val canon = runCatching { file.canonicalFile }.getOrNull() ?: return@forEach
-            if (!canon.path.startsWith(canonPrefix)) return@forEach
-            val rel = canon.path.removePrefix(canonPrefix).replace('\\', '/')
-            val name = canon.name
-            val isOpenVibeTemp = name.startsWith(".openvibe-tmp-") ||
-                name.endsWith(".openvibe.swap") ||
-                rel in walTrackedTempPaths
-            if (isOpenVibeTemp && canon.delete()) {
-                deleted += rel
+        val canonPrefix = workspaceRoot.canonicalPath + File.separator
+        workspaceRoot.walkTopDown()
+            .onEnter { dir -> !Files.isSymbolicLink(dir.toPath()) }
+            .forEach { file ->
+                if (Files.isSymbolicLink(file.toPath()) || !file.isFile) return@forEach
+                val canon = runCatching { file.canonicalFile }.getOrNull() ?: return@forEach
+                if (!canon.path.startsWith(canonPrefix)) return@forEach
+                val rel = canon.path.removePrefix(canonPrefix).replace('\\', '/')
+                val name = canon.name
+                val isOpenVibeTemp = name.startsWith(".openvibe-tmp-") ||
+                    name.endsWith(".openvibe.swap") ||
+                    rel in walTrackedTempPaths
+                if (isOpenVibeTemp && canon.delete()) {
+                    deleted += rel
+                }
             }
-        }
         return deleted
     }
 
@@ -225,17 +228,20 @@ class CrashWorkspaceAuditor(
         if (hasActiveGuestProcesses()) return emptyList()
         val gitDir = File(workspaceRoot, ".git")
         val headFile = File(gitDir, "HEAD")
-        if (!gitDir.isDirectory || !isValidGitHead(headFile)) return emptyList()
+        if (!gitDir.isDirectory || Files.isSymbolicLink(gitDir.toPath()) || !isValidGitHead(headFile)) return emptyList()
 
         val deleted = ArrayList<String>()
         val prefix = workspaceRoot.canonicalPath + File.separator
-        gitDir.walkTopDown().forEach { file ->
-            if (file.isFile && file.name.endsWith(".lock")) {
-                if (file.delete()) {
-                    deleted += file.canonicalPath.removePrefix(prefix).replace('\\', '/')
+        gitDir.walkTopDown()
+            .onEnter { dir -> !Files.isSymbolicLink(dir.toPath()) }
+            .forEach { file ->
+                if (!Files.isSymbolicLink(file.toPath()) && file.isFile && file.name.endsWith(".lock")) {
+                    val canon = runCatching { file.canonicalFile }.getOrNull() ?: return@forEach
+                    if (canon.path.startsWith(prefix) && canon.delete()) {
+                        deleted += canon.path.removePrefix(prefix).replace('\\', '/')
+                    }
                 }
             }
-        }
         return deleted
     }
 
@@ -266,13 +272,15 @@ class CrashWorkspaceAuditor(
         cutoffEpochMs: Long,
     ): List<String> {
         if (!workspaceRoot.isDirectory) return emptyList()
-        val prefix = workspaceRoot.path + File.separator
+        val prefix = workspaceRoot.canonicalPath + File.separator
         val changed = ArrayList<String>()
         workspaceRoot.walkTopDown()
-            .onEnter { dir -> dir.name != ".git" && dir.name != "node_modules" }
+            .onEnter { dir -> !Files.isSymbolicLink(dir.toPath()) && dir.name != ".git" && dir.name != "node_modules" }
             .forEach { file ->
-                if (file.isFile && file.lastModified() >= cutoffEpochMs) {
-                    val rel = file.canonicalPath.removePrefix(prefix).replace('\\', '/')
+                if (!Files.isSymbolicLink(file.toPath()) && file.isFile && file.lastModified() >= cutoffEpochMs) {
+                    val canon = runCatching { file.canonicalPath }.getOrNull() ?: return@forEach
+                    if (!canon.startsWith(prefix)) return@forEach
+                    val rel = canon.removePrefix(prefix).replace('\\', '/')
                     if (!rel.startsWith(".openvibe-")) {
                         changed += rel
                     }

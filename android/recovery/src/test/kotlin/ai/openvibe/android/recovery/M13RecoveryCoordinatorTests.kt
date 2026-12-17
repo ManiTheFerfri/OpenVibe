@@ -369,6 +369,45 @@ class M13RecoveryCoordinatorTests {
                 db.crashForensicsDao().listAllOrdered()
                     .any { it.recoveryOutcome == CrashRecoveryOutcome.CRASH_LOOP_HALTED },
             )
+
+            // 5. Synthetic settlement / continuation HTTP failure transitions cleanly to MANUAL_PROMPTED without throwing
+            db.agentTurnLedgerDao().upsert(
+                AgentTurnLedgerEntity(
+                    turnUuid = "turn-http-err",
+                    projectUuid = "proj-1",
+                    opencodeSessionId = "s-http-err",
+                    userPromptPreview = "Continue edit",
+                    causeSignatureSha256 = "cause-http-err",
+                    turnLifecycleStatus = TurnLifecycleStatus.ACTIVE,
+                    walFilePath = snapshotStore.activeWalFile("proj-1").absolutePath,
+                    startedAtEpochMs = 8_000L,
+                ),
+            )
+            snapshotStore.initializeTurnWal(
+                TurnInitiatedWalRecord(
+                    turnUuid = "turn-http-err",
+                    projectUuid = "proj-1",
+                    opencodeSessionId = "s-http-err",
+                    userPromptText = "Continue edit",
+                    userPromptPreview = "Continue edit",
+                    causeSignatureSha256 = "cause-http-err",
+                    startedAtEpochMs = 8_000L,
+                    bootId = "b1",
+                ),
+            )
+            mockServer.enqueue(MockResponse().setResponseCode(500))
+            nextExitSample = ProcessExitSample(
+                reason = ApplicationExitInfo.REASON_LOW_MEMORY,
+                status = OsConstants.SIGKILL,
+                timestampMs = 8_500L,
+                pid = 404,
+                pssKb = 500_000L,
+                rssKb = 600_000L,
+            )
+            val errSnap = coord.coordinateRecoveryIfNeeded("proj-1")
+            assertEquals(LmkdRecoveryState.AWAITING_MANUAL_USER_RESUME_OR_HALTED_LOOP, errSnap.state)
+            assertEquals(errSnap, coord.snapshot.value)
+            assertTrue(errSnap.haltedReason?.contains("500") == true)
         } finally {
             mockServer.shutdown()
             db.close()
