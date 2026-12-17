@@ -121,6 +121,8 @@ dependencies {
     testImplementation(testFixtures(project(":server")))
     // AppWideWorkTests: real window stores, whose sends need Android's main looper.
     testImplementation(libs.robolectric)
+    testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(libs.androidx.datastore.preferences)
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.androidx.test.runner)
@@ -178,7 +180,7 @@ abstract class Verify16KbElfAlignmentTask : DefaultTask() {
 }
 
 tasks.register<Verify16KbElfAlignmentTask>("verify16KbElfAlignment") {
-    dependsOn("assembleEmulatorDevDebug", "assembleArm64Release")
+    dependsOn(":verifyNoDeclaredStubs", "assembleEmulatorDevDebug", "assembleArm64Release")
     apkDirectories.from(
         layout.buildDirectory.dir("outputs/apk/emulatorDev/debug"),
         layout.buildDirectory.dir("outputs/apk/arm64/release"),
@@ -186,4 +188,10 @@ tasks.register<Verify16KbElfAlignmentTask>("verify16KbElfAlignment") {
     srcRootDir.set(layout.projectDirectory.dir("src"))
     guardrailsFile.set(layout.projectDirectory.file("src/main/assets/guardrails/OPENVIBE_RUNTIME_RULES.md"))
     verifierScript.set(layout.projectDirectory.file("../../rootfs-builder/verify_elf_and_doc01.py"))
+}
+
+tasks.configureEach {
+    if (name == "assembleArm64Release" || name == "assembleEmulatorDevRelease" || name == "lintArm64Release") {
+        dependsOn(":verifyNoDeclaredStubs")
+    }
 }
