@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="drawer_catch_up_leave_description">خروج از مرور سریع</string>
+    <string name="drawer_catch_up_keep_unread">خوانده‌نشده بماند</string>
+    <string name="drawer_catch_up_undo">برگشت</string>
+    <string name="drawer_catch_up_title">مرور سریع</string>
+    <string name="drawer_catch_up_all_caught_up">همه بررسی شدند</string>
+    <string name="drawer_close_description">بستن فهرست نشست‌ها</string>
+    <string name="drawer_delete_session_title">«%1$s» حذف شود؟</string>
+    <string name="drawer_delete_session_message">این کار نشست را از موتور محلی برای همه بخش‌ها حذف می‌کند.</string>
+    <string name="drawer_new_session">نشست جدید</string>
+    <string name="drawer_archived">بایگانی‌شده</string>
+    <string name="drawer_archived_search_placeholder">جستجو در بایگانی</string>
+    <string name="drawer_archived_empty">هیچ نشست بایگانی‌شده‌ای نیست</string>
+    <string name="drawer_no_results">نتیجه‌ای یافت نشد</string>
+    <string name="drawer_row_selected">انتخاب‌شده</string>
+    <string name="drawer_row_not_selected">انتخاب‌نشده</string>
+    <string name="drawer_row_select_action">انتخاب</string>
+    <string name="drawer_pin">سنجاق کردن</string>
+    <string name="drawer_unpin">برداشتن سنجاق</string>
+    <string name="drawer_mark_as_read">علامت به‌عنوان خوانده‌شده</string>
+    <string name="drawer_mark_as_unread">علامت به‌عنوان خوانده‌نشده</string>
+    <string name="drawer_mute">بی‌صدا کردن</string>
+    <string name="drawer_unmute">لغو بی‌صدا</string>
+</resources>

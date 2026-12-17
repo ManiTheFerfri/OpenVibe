@@ -257,9 +257,11 @@ internal data class ResonanceFlow(
  * started in it is still on its way in (its Pairing and Connected beats).
  */
 internal val AppFeature.State.showsResonance: Boolean
-    get() = resonance.landing != ResonanceFeature.Landing.None ||
-        resonance.isPresented ||
-        (home == null && (savedServers.value.isEmpty() || resonance.isFirstRun))
+    get() = !embeddedLocalMode && (
+        resonance.landing != ResonanceFeature.Landing.None ||
+            resonance.isPresented ||
+            (home == null && (savedServers.value.isEmpty() || resonance.isFirstRun))
+        )
 
 /** The flow as the onboarding mirrors it; null while it isn't showing. */
 internal val AppFeature.State.resonanceFlow: ResonanceFlow?

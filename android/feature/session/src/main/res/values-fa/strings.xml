@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="session_activity_running_description">در حال اجرا</string>
+    <string name="session_background_work_show_label">نمایش زیرعامل‌ها، اسکریپت‌ها و شل‌های در حال اجرا</string>
+    <string name="session_background_work_collapsed_description">جمع‌شده</string>
+    <string name="session_background_work_expanded_description">بازشده</string>
+    <string name="session_background_work_open_subagent_label">باز کردن نشست زیرعامل</string>
+    <string name="session_background_work_show_shell_label">نمایش خروجی شل</string>
+    <string name="session_goal_show_label">نمایش هدف</string>
+    <string name="session_goal_following">در حال پیگیری هدف</string>
+    <string name="session_goal_paused">هدف متوقف شد</string>
+    <string name="session_goal_reached">هدف محقق شد</string>
+    <string name="session_goal_pause">توقف</string>
+    <string name="session_goal_resume">ادامه</string>
+    <string name="session_goal_clear">پاک کردن</string>
+    <string name="session_goal_command_failed">به‌روزرسانی هدف ممکن نشد</string>
+    <string name="session_btw_show_label">نمایش پرسش‌های جانبی</string>
+    <string name="session_btw_summary">پرسش‌های جانبی</string>
+    <string name="session_btw_answering">در حال پاسخ‌گویی</string>
+    <string name="session_btw_copy">کپی پاسخ</string>
+    <string name="session_btw_forget">فراموش کردن این پرسش</string>
+</resources>

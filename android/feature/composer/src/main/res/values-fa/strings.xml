@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="composer_agent_choose_description">انتخاب عامل</string>
+    <string name="composer_agent_loading">در حال بارگذاری عامل‌ها…</string>
+    <string name="composer_agent_server_default">پیش‌فرض سرور</string>
+    <string name="composer_agent_default_title">عامل پیش‌فرض</string>
+    <string name="composer_agent_default_footer">نشست‌های جدید با این عامل آغاز می‌شوند. هر نشست انتخاب خود را به‌خاطر می‌سپارد.</string>
+    <string name="composer_file_uploading_progress">در حال بارگذاری %1$s</string>
+    <string name="composer_pasted_text_open_action">باز کردن متن</string>
+    <string name="composer_pasted_text_unwrap_description">بدون شکستن خطوط</string>
+    <string name="composer_pasted_text_wrap_description">شکستن خطوط</string>
+    <string name="composer_request_scope_title">دیگر برای این مورد نپرس</string>
+</resources>

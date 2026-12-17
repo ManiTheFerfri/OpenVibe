@@ -40,6 +40,7 @@ dependencies {
     api(platform(libs.compose.bom))
     api(libs.kotlinx.coroutines.core)
     api(libs.kotlinx.serialization.json)
+    api(libs.kotlinx.collections.immutable)
     api(libs.compose.ui)
     api(libs.compose.foundation)
     api(libs.compose.animation)
@@ -113,6 +114,7 @@ val extractHostSqliteNatives = tasks.register<ExtractHostSqliteNativesTask>("ext
 }
 
 tasks.withType<Test>().configureEach {
+    forkEvery = 1
     dependsOn(extractHostSqliteNatives)
     val nativeDir = extractHostSqliteNatives.flatMap { it.outputDir }
     jvmArgumentProviders.add(

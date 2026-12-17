@@ -132,6 +132,8 @@ class AppFeature : Reducer<AppFeature.State, AppFeature.Action> {
         val pendingPairing: PendingPairing? = null,
         val ignoredPendingPairingCount: Int = 0,
         val pairingError: String? = null,
+        /** OpenVibe embedded mode routes cold start directly to local bootstrap + SAF picker (`AND-03`). */
+        val embeddedLocalMode: Boolean = false,
         val savedServer: Shared<OpenCodeServer?>,
         val savedServers: Shared<List<OpenCodeServer>>,
         val cachedHomeSnapshots: Shared<Map<String, CachedHomeSnapshot>>,
@@ -288,11 +290,12 @@ class AppFeature : Reducer<AppFeature.State, AppFeature.Action> {
 
         companion object {
             /** Restores the last server and its cached Home so launch shows it at once. */
-            fun initial(): State {
+            fun initial(embeddedLocalMode: Boolean = false): State {
                 migrateBeforeRestore()
                 val saved = shared(ServerSharedKeys.savedServer)
                 val cached = shared(ServerSharedKeys.cachedHomeSnapshots)
                 var state = State(
+                    embeddedLocalMode = embeddedLocalMode,
                     savedServer = saved,
                     savedServers = shared(ServerSharedKeys.savedServers),
                     cachedHomeSnapshots = cached,
@@ -517,6 +520,8 @@ class AppFeature : Reducer<AppFeature.State, AppFeature.Action> {
         data class HomeResponse(val attemptID: Int, val result: Result<OpenCodeHomeSnapshot>, val archived: List<OpenCodeSession> = emptyList()) : Action
         /** Server Flow: the switch's server didn't answer in time. */
         data class ServerSwitchTimedOut(val attemptID: Int) : Action
+        /** Embedded local engine reached READY_IDLE and connects directly via Unix socket / loopback. */
+        data class EmbeddedServerSelected(val server: OpenCodeServer) : Action
     }
 
     internal enum class CancelID { Health, Home, Notification, SystemActions, SystemSession, SwitchTimeout }
@@ -707,6 +712,7 @@ class AppFeature : Reducer<AppFeature.State, AppFeature.Action> {
         is Action.HealthResponse -> healthResponse(state, action)
         is Action.HomeResponse -> homeResponse(state, action)
         is Action.ServerSwitchTimedOut -> serverSwitchTimedOut(action.attemptID, state)
+        is Action.EmbeddedServerSelected -> connectEmbeddedLocalServer(action.server, state)
         is Action.Home -> home(state, action.action)
         is Action.Resonance, is Action.ClientTools, is Action.DelegatorClientTools, is Action.VoiceDelegatorLocated, is Action.VoiceOpenSession -> Reduced(state)
     }

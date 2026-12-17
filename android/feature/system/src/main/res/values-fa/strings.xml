@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="system_new_session">نشست جدید</string>
+    <string name="system_open_session">باز کردن نشست</string>
+    <string name="system_selected_description">انتخاب‌شده</string>
+    <string name="system_last_viewed_session">آخرین نشست مشاهده‌شده</string>
+    <string name="system_quick_action_session_fallback">نشست</string>
+    <string name="system_quick_action_long_label">%1$s · %2$s</string>
+    <string name="system_session_type_name">نشست</string>
+    <string name="system_project_type_name">پروژه</string>
+    <string name="system_ask_title">از اپن‌وایب بپرس</string>
+    <string name="system_ask_message_title">پیام</string>
+    <string name="system_ask_message_placeholder">دستیار چه کاری انجام دهد؟</string>
+    <string name="system_ask_session_title">نشست</string>
+    <string name="system_push_finished">پایان یافت</string>
+    <string name="system_push_failed">ناموفق</string>
+    <string name="system_push_action_allow">اجازه</string>
+    <string name="system_push_action_always_allow">همیشه اجازه بده</string>
+    <string name="system_push_action_deny">رد کردن</string>
+    <string name="system_push_action_reply">پاسخ</string>
+    <string name="system_push_action_open">باز کردن</string>
+    <string name="system_share_sessions_title">نشست‌ها</string>
+    <string name="system_share_pinned_header">سنجاق‌شده</string>
+    <string name="system_share_recents_header">اخیر</string>
+    <string name="system_share_message_placeholder">پیام</string>
+    <string name="openvibe_telemetry_project_none">پروژه‌ای انتخاب نشده</string>
+    <string name="openvibe_telemetry_extracting">استخراج محیط اجرایی %1$d%%</string>
+    <string name="openvibe_telemetry_starting">در حال راه‌اندازی موتور</string>
+    <string name="openvibe_telemetry_ready">آماده</string>
+    <string name="openvibe_telemetry_working">در حال کار · گام %1$d</string>
+    <string name="openvibe_telemetry_halting">در حال توقف</string>
+    <string name="openvibe_telemetry_frozen">متوقف (آفلاین)</string>
+    <string name="openvibe_telemetry_recovering">در حال بازیابی</string>
+    <string name="openvibe_telemetry_error">خطای موتور</string>
+    <string name="openvibe_telemetry_lock_agent">قفل عامل</string>
+    <string name="openvibe_telemetry_lock_user">قابل ویرایش</string>
+    <string name="openvibe_telemetry_lock_sync">در حال همگام‌سازی</string>
+    <string name="openvibe_telemetry_thermal_badge">%1$.1f°C</string>
+    <string name="openvibe_banners_overflow_pill">+%1$d هشدار سیستمی دیگر — برای مشاهده بزنید</string>
+    <string name="openvibe_banners_overflow_title">همه اعلان‌های فعال (%1$d)</string>
+    <string name="openvibe_banners_ime_compact_strip">%1$d اعلان فعال · برای باز کردن بزنید</string>
+    <string name="openvibe_banners_dismiss">بستن</string>
+</resources>

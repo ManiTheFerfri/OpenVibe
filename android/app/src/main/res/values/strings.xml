@@ -105,4 +105,22 @@
     <string name="app_server_form_hint_new">Paste the link `opencode pair --remote` prints to pair, or use the address and password your OpenCode server runs with. The username is usually opencode.</string>
     <string name="app_server_form_hint_edit_paired">Changes are saved once this server connects. This server was paired, so its password is a session token; scan a new pairing code instead of changing it.</string>
     <string name="app_server_form_hint_edit">Changes are saved once this server connects.</string>
+
+    <!-- OpenVibe M17 Embedded Bootstrap & Adaptive Workspace Scaffold -->
+    <string name="openvibe_bootstrap_title">Embedded OpenVibe Engine</string>
+    <string name="openvibe_bootstrap_subtitle">Local Debian PRoot sandbox &amp; project workspace</string>
+    <string name="openvibe_bootstrap_status_verifying">Verifying local engine image…</string>
+    <string name="openvibe_bootstrap_status_extracting">Extracting sandbox rootfs…</string>
+    <string name="openvibe_bootstrap_status_spawning">Starting local OpenCode daemon…</string>
+    <string name="openvibe_bootstrap_status_ready">Embedded engine ready</string>
+    <string name="openvibe_bootstrap_status_failed">Embedded bootstrap needs attention</string>
+    <string name="openvibe_bootstrap_retry">Retry Bootstrap</string>
+    <string name="openvibe_bootstrap_select_saf_folder">Select Workspace Folder</string>
+    <string name="openvibe_bootstrap_recent_projects">Workspaces on This Device</string>
+    <string name="openvibe_bootstrap_open_project">Open Workspace</string>
+    <string name="openvibe_tab_timeline">Agent Timeline</string>
+    <string name="openvibe_tab_code_diffs">Code &amp; Diffs</string>
+    <string name="openvibe_tab_terminal">Live Terminal</string>
+    <string name="openvibe_tab_preview">Preview</string>
+    <string name="openvibe_switch_project">Workspaces</string>
 </resources>

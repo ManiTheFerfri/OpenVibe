@@ -95,6 +95,10 @@ internal fun pairingProblem(message: String): String =
  */
 internal fun requestPairing(text: String, state: AppFeature.State): Reduced<AppFeature.State, AppFeature.Action> {
     LaunchBloomController.completeColdLaunch()
+    if (state.embeddedLocalMode) {
+        AppLog.app.info { "ignoring external LAN pairing request in embedded local mode" }
+        return Reduced(state)
+    }
     val pending = state.pendingPairing
     if (pending != null) {
         val count = state.ignoredPendingPairingCount + 1

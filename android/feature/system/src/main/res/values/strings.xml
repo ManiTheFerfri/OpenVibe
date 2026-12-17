@@ -194,4 +194,22 @@
     <string name="system_share_recents_header">Recents</string>
 
     <!-- Widget configuration -->
+    <!-- OpenVibe M17 Telemetry Top Bar & Priority Banner Stack -->
+    <string name="openvibe_telemetry_project_none">No project selected</string>
+    <string name="openvibe_telemetry_extracting">Extracting rootfs %1$d%%</string>
+    <string name="openvibe_telemetry_starting">Starting engine</string>
+    <string name="openvibe_telemetry_ready">Ready</string>
+    <string name="openvibe_telemetry_working">Working · Step %1$d</string>
+    <string name="openvibe_telemetry_halting">Halting</string>
+    <string name="openvibe_telemetry_frozen">Frozen (Offline)</string>
+    <string name="openvibe_telemetry_recovering">Recovering</string>
+    <string name="openvibe_telemetry_error">Engine error</string>
+    <string name="openvibe_telemetry_lock_agent">Agent Locked</string>
+    <string name="openvibe_telemetry_lock_user">Editable</string>
+    <string name="openvibe_telemetry_lock_sync">Syncing</string>
+    <string name="openvibe_telemetry_thermal_badge">%1$.1f°C</string>
+    <string name="openvibe_banners_overflow_pill">+%1$d more system notices — Tap to view</string>
+    <string name="openvibe_banners_overflow_title">All Active Notices (%1$d)</string>
+    <string name="openvibe_banners_ime_compact_strip">%1$d active notice · Tap to expand</string>
+    <string name="openvibe_banners_dismiss">Dismiss</string>
 </resources>

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="core_language_tag">fa</string>
+    <string name="core_alert_text_field_clear_description">پاک کردن متن</string>
+    <string name="core_text_field_invalid_input_description">ورودی نامعتبر</string>
+    <string name="core_session_list_grouping_none_title">هیچ‌کدام</string>
+    <string name="core_session_list_grouping_date_title">تاریخ</string>
+    <string name="core_session_list_grouping_project_title">پروژه</string>
+    <string name="core_experiment_agent_selection_title">انتخاب عامل</string>
+    <string name="core_experiment_hide_models_title">پنهان کردن مدل‌های بلااستفاده</string>
+    <string name="core_experiment_auto_accept_permissions_title">تأیید خودکار دسترسی‌ها</string>
+    <string name="core_experiment_group_composer_title">ویرایشگر پیام</string>
+    <string name="core_experiment_group_calls_title">تماس‌ها</string>
+    <string name="core_experiment_group_transcript_title">رونوشت گفتگو</string>
+    <string name="core_experiment_group_drawer_title">کشو</string>
+    <string name="core_theme_system_title">سیستم</string>
+    <string name="core_appearance_color_scheme_system_title">سیستم</string>
+    <string name="core_appearance_color_scheme_light_title">روشن</string>
+    <string name="core_appearance_color_scheme_dark_title">تیره</string>
+    <string name="core_attachment_file_label">فایل</string>
+    <string name="core_attachment_subtitle">%1$s · %2$s</string>
+    <string name="core_byte_count_zero">۰ کیلوبایت</string>
+    <plurals name="core_byte_count_bytes">
+        <item quantity="one">%1$s بایت</item>
+        <item quantity="other">%1$s بایت</item>
+    </plurals>
+    <string name="core_byte_count_kilobytes">%1$s کیلوبایت</string>
+    <string name="core_byte_count_megabytes">%1$s مگابایت</string>
+    <string name="core_byte_count_gigabytes">%1$s گیگابایت</string>
+    <string name="core_byte_count_terabytes">%1$s ترابایت</string>
+    <string name="core_byte_count_petabytes">%1$s پتابایت</string>
+    <string name="core_file_too_large">حجم فایل بیش از حد زیاد است</string>
+    <string name="core_staging_folder_create_failed">ایجاد پوشه موقت ممکن نشد</string>
+    <string name="core_clipboard_url_label">نشانی</string>
+    <string name="core_clipboard_text_label">متن</string>
+    <string name="core_this_device_name_phone">گوشی</string>
+    <string name="core_this_device_name_tablet">تبلت</string>
+    <string name="core_this_device_casual_name_phone">گوشی</string>
+    <string name="core_this_device_casual_name_tablet">تبلت</string>
+</resources>

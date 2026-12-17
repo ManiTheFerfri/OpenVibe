@@ -246,24 +246,12 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        /** A notification tap, an `opencode://` system action link, or a pairing link. */
-        fun route(intent: Intent?): AppFeature.Action? {
-            intent ?: return null
-            if (intent.action == NotificationDestination.ACTION_OPEN) {
-                val server = intent.getStringExtra(NotificationDestination.EXTRA_SERVER) ?: return null
-                val session = intent.getStringExtra(NotificationDestination.EXTRA_SESSION) ?: return null
-                return AppFeature.Action.NotificationOpened(NotificationDestination(server, session))
-            }
-            if (intent.action != Intent.ACTION_VIEW) return null
-            val url = intent.dataString ?: return null
-            val host = intent.data?.host?.lowercase()
-            if (host == "scrawl" || host == "tether") return null
-            // Continue in OpenCode: the share waiting in Shares/ says where to go.
-            if (ShareConversation.isContinueURL(url)) return AppFeature.Action.PendingSharesRequested
-            SystemAction.fromUrl(url)?.let { return AppFeature.Action.SystemActionReceived(it) }
-            if (!OpenCodePairingLink.shouldHandleOpenURL(url)) return null
-            return AppFeature.Action.PairingURLOpened(url)
-        }
+        /** A notification tap, an `opencode://` system action link, or a share continuation intent. */
+        fun route(intent: Intent?): AppFeature.Action? =
+            ai.openvibe.android.app.DeepLinkIntentRouter.routeIncomingIntent(
+                intent = intent,
+                allowLegacyExternalPairing = false,
+            )
     }
 }
 

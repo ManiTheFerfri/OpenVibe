@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_appearance_title">ظاهر</string>
+    <string name="settings_appearance_mode_header">حالت</string>
+    <string name="settings_appearance_theme">پوسته</string>
+    <string name="settings_themes_title">پوسته‌ها</string>
+    <string name="settings_themes_search_placeholder">جستجوی پوسته</string>
+    <string name="settings_themes_no_matches">پوسته‌ای مطابقت ندارد</string>
+    <string name="settings_themes_preview_description">پیش‌نمایش گفتگو</string>
+    <string name="settings_language_title">زبان</string>
+    <string name="settings_language_system_default">پیش‌فرض سیستم</string>
+    <string name="settings_language_search_placeholder">جستجوی زبان</string>
+    <string name="settings_language_suggested_header">پیشنهادی</string>
+    <string name="settings_language_all_header">همه زبان‌ها</string>
+    <string name="settings_language_no_matches">زبانی یافت نشد</string>
+    <string name="settings_experimental_title">ویژگی‌های آزمایشی</string>
+    <string name="settings_experimental_all">همه موارد آزمایشی</string>
+    <string name="settings_experimental_all_on">همه روشن</string>
+    <string name="settings_models_title">مدل‌ها</string>
+    <string name="settings_models_mode_hide">پنهان</string>
+    <string name="settings_models_mode_only_show">فقط نمایش</string>
+    <string name="settings_models_providers_header">ارائه‌دهندگان</string>
+</resources>

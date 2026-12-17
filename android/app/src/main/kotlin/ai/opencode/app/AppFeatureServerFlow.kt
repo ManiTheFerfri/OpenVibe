@@ -93,3 +93,10 @@ internal fun switchBack(state: AppFeature.State, reason: ServerSwitchNote.Reason
         Effect.cancel(listOf(AppFeature.CancelID.Health, AppFeature.CancelID.Home, AppFeature.CancelID.SwitchTimeout)),
     )
 }
+
+/** Connects the client directly to the embedded on-device PRoot OpenCode daemon (`AND-03`). */
+internal fun AppFeature.connectEmbeddedLocalServer(
+    server: OpenCodeServer,
+    state: AppFeature.State,
+): Reduced<AppFeature.State, AppFeature.Action> =
+    selectServer(server, state.copy(isEditingServer = false, isScanningPairingCode = false))

@@ -98,6 +98,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -1241,7 +1242,7 @@ fun ComposerTextInput(
                 .semantics { contentDescription = accessibilityLabel },
             inputTransformation = inputTransformation,
             outputTransformation = autocompleteBridge?.takeIf { styling != null }?.outputTransformation,
-            textStyle = textStyle.copy(color = OpenCodeTheme.colors.text),
+            textStyle = textStyle.copy(color = OpenCodeTheme.colors.text, textDirection = TextDirection.Content),
             cursorBrush = SolidColor(OpenCodeTheme.colors.accent),
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Sentences,

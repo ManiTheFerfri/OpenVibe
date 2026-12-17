@@ -33,7 +33,7 @@ import java.lang.ref.WeakReference
 
 /** A further window's state, the saved server's Home restored on [target]. */
 fun AppFeature.State.Companion.window(target: SessionWindowTarget?): AppFeature.State {
-    val state = initial()
+    val state = initial(embeddedLocalMode = true)
     val home = state.home ?: return state
     val serverID = home.server.persistenceID
     val remembered = if (target != null) {
@@ -246,7 +246,7 @@ class RootStore(
         this.activity = WeakReference(activity)
         taskID = activity.taskId
         resolve(target) {
-            Store(AppFeature.State.initial(), WindowAppFeature(AppFeature(), this), dependencies = windowDependencies())
+            Store(AppFeature.State.initial(embeddedLocalMode = true), WindowAppFeature(AppFeature(), this), dependencies = windowDependencies())
         }
     }
 

@@ -1,4 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">OpenVibe</string>
+    <string name="app_alert_share_failed_title">افزودن موارد اشتراک‌گذاری‌شده ممکن نشد</string>
+    <string name="app_alert_open_session_failed_title">باز کردن نشست ممکن نشد</string>
+    <string name="app_alert_pairing_failed_title">اتصال ناموفق بود</string>
+    <string name="app_pairing_confirm">اتصال</string>
+    <string name="app_servers_title">محیط‌های کاری</string>
+    <string name="app_servers_back_description">بازگشت به %1$s</string>
+    <string name="app_server_fallback_name">موتور محلی</string>
+    <string name="app_connection_progress_connecting">در حال اتصال</string>
+    <string name="app_connection_progress_loading_sessions">در حال بارگذاری نشست‌ها</string>
+    <string name="openvibe_bootstrap_title">موتور داخلی اپن‌وایب</string>
+    <string name="openvibe_bootstrap_subtitle">محیط ایزوله محلی PRoot و فضای کاری پروژه</string>
+    <string name="openvibe_bootstrap_status_verifying">در حال بررسی تصویر موتور محلی…</string>
+    <string name="openvibe_bootstrap_status_extracting">در حال استخراج فایل‌سیستم محلی…</string>
+    <string name="openvibe_bootstrap_status_spawning">در حال اجرای سرویس محلی OpenCode…</string>
+    <string name="openvibe_bootstrap_status_ready">موتور محلی آماده است</string>
+    <string name="openvibe_bootstrap_status_failed">راه‌اندازی موتور نیاز به بررسی دارد</string>
+    <string name="openvibe_bootstrap_retry">تلاش مجدد راه‌اندازی</string>
+    <string name="openvibe_bootstrap_select_saf_folder">انتخاب پوشه پروژه</string>
+    <string name="openvibe_bootstrap_recent_projects">پروژه‌های ذخیره‌شده روی دستگاه</string>
+    <string name="openvibe_bootstrap_open_project">باز کردن پروژه</string>
+    <string name="openvibe_tab_timeline">خط زمانی عامل</string>
+    <string name="openvibe_tab_code_diffs">کد و تغییرات</string>
+    <string name="openvibe_tab_terminal">ترمینال زنده</string>
+    <string name="openvibe_tab_preview">پیش‌نمایش</string>
+    <string name="openvibe_switch_project">پروژه‌ها</string>
 </resources>

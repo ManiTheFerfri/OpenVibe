@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transcript_open_named">باز کردن %1$s</string>
+    <string name="transcript_link_preview_show_fewer">نمایش پیوندهای کمتر</string>
+    <string name="transcript_link_preview_show_all">نمایش همه پیوندها</string>
+    <string name="transcript_link_preview_more">%1$d مورد بیشتر</string>
+    <string name="transcript_scroll_to_top">اسکرول به بالا</string>
+    <string name="transcript_working">در حال کار</string>
+    <string name="transcript_history_loading_description">در حال بارگذاری پیام‌های قبلی</string>
+    <string name="transcript_empty_loading_description">در حال بارگذاری نشست</string>
+    <string name="transcript_empty_title">هنوز پیامی وجود ندارد</string>
+    <string name="transcript_empty_subtitle">نشست را در پایین آغاز کنید</string>
+    <string name="transcript_compaction_queued">فشرده‌سازی در صف است</string>
+    <string name="transcript_code_copy_description">کپی کد</string>
+    <string name="transcript_task_done_description">انجام شد</string>
+    <string name="transcript_task_not_done_description">انجام نشده</string>
+    <string name="transcript_image">تصویر</string>
+    <string name="transcript_image_open_description">باز کردن تصویر</string>
+    <string name="transcript_image_load_failed">بارگذاری تصویر ممکن نشد</string>
+    <string name="transcript_image_retry_click_label">تلاش مجدد</string>
+    <string name="transcript_image_open">باز کردن</string>
+    <string name="transcript_equation_description">معادله</string>
+    <string name="transcript_quote">نقل‌قول</string>
+    <string name="transcript_quote_description">نقل‌قول: %1$s</string>
+    <string name="transcript_quote_show">نمایش متن کامل نقل‌قول</string>
+    <string name="transcript_quote_comment_description">نقل‌قول: %1$s. دیدگاه: %2$s</string>
+    <string name="transcript_quote_add_comment">افزودن دیدگاه</string>
+</resources>

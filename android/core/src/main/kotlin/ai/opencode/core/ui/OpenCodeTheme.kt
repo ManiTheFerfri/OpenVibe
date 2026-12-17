@@ -65,12 +65,16 @@ fun OpenCodeTheme(
     }
     val colorScheme = remember(colors, dynamicScheme) { dynamicScheme ?: colors.toColorScheme() }
     val motionScheme = remember(reduceMotion) { OpenCodeMotionScheme(reduceMotion) }
+    val activeLocale = configuration.locales[0]
+    val typography = remember(activeLocale) {
+        openCodeTypographyForFont(OpenCodeFonts.uiFontForLocale(activeLocale))
+    }
     CompositionLocalProvider(LocalOpenCodeColors provides colors) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
             motionScheme = motionScheme,
             shapes = OpenCodeShapes,
-            typography = OpenCodeTypography,
+            typography = typography,
             content = content,
         )
     }

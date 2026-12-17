@@ -165,6 +165,7 @@ fun AppView(store: StoreOf<AppFeature.State, AppFeature.Action>) {
         store.send(AppFeature.Action.PendingSharesRequested)
     }
     val hasHome by store.observe { it.home != null }
+    val embeddedLocalMode by store.observe { it.embeddedLocalMode }
     val isEditingServer by store.observe { it.isEditingServer }
     val isScanning by store.observe { it.isScanningPairingCode }
     val showsResonance by store.observe { it.showsResonance }
@@ -178,36 +179,40 @@ fun AppView(store: StoreOf<AppFeature.State, AppFeature.Action>) {
         // Media's file viewer renders Markdown files with the transcript's renderer.
         TranscriptMediaProviders {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            if (hasHome) {
-                val home = store.rememberScope<AppFeature.State, AppFeature.Action, HomeFeature.State, HomeFeature.Action>(
-                    state = { it.home ?: HomeFeature.State.placeholder(OpenCodeServer(url = "", username = "", password = "")) },
-                    action = AppFeature.Action::Home,
-                )
-                // Composed as soon as it loads, under the onboarding's Pairing and Connected beats,
-                // so the onboarding fades off a Home that is already drawn.
-                val covered = if (showsResonance) Modifier.clearAndSetSemantics {} else Modifier
-                Box(covered) {
-                    // The app's one media root: the fullscreen viewer covers the whole Home.
-                    MediaView { HomeView(home) }
+            if (embeddedLocalMode) {
+                ai.openvibe.android.app.EmbeddedWorkspaceShell(store)
+            } else {
+                if (hasHome) {
+                    val home = store.rememberScope<AppFeature.State, AppFeature.Action, HomeFeature.State, HomeFeature.Action>(
+                        state = { it.home ?: HomeFeature.State.placeholder(OpenCodeServer(url = "", username = "", password = "")) },
+                        action = AppFeature.Action::Home,
+                    )
+                    // Composed as soon as it loads, under the onboarding's Pairing and Connected beats,
+                    // so the onboarding fades off a Home that is already drawn.
+                    val covered = if (showsResonance) Modifier.clearAndSetSemantics {} else Modifier
+                    Box(covered) {
+                        // The app's one media root: the fullscreen viewer covers the whole Home.
+                        MediaView { HomeView(home) }
+                    }
+                } else if (!showsResonance) {
+                    ConnectionView(store)
                 }
-            } else if (!showsResonance) {
-                ConnectionView(store)
+                // The first run's onboarding, over the app while its first pairing lands: one view
+                // from Scan to Connected, so the field never restarts.
+                AnimatedVisibility(
+                    visible = showsResonance,
+                    enter = fadeIn(MotionRole.Surface.animation(reduceMotion = reduceMotion)),
+                    exit = fadeOut(MotionRole.Surface.animation(MotionPhase.Exit, reduceMotion = reduceMotion)),
+                ) {
+                    ResonanceOverlay(store, isLeaving = !showsResonance)
+                }
+                // Over Home too: the drawer adds and edits servers without leaving it. The onboarding
+                // opens the full form too, when an address it was given fails.
+                if (isEditingServer) ServerFormSheet(store)
+                // The onboarding draws its own scanner, pairing prompt and pairing errors.
+                if (isScanning && !showsResonance) PairingScannerPresenter(store)
+                AppAlerts(store, showsResonance)
             }
-            // The first run's onboarding, over the app while its first pairing lands: one view
-            // from Scan to Connected, so the field never restarts.
-            AnimatedVisibility(
-                visible = showsResonance,
-                enter = fadeIn(MotionRole.Surface.animation(reduceMotion = reduceMotion)),
-                exit = fadeOut(MotionRole.Surface.animation(MotionPhase.Exit, reduceMotion = reduceMotion)),
-            ) {
-                ResonanceOverlay(store, isLeaving = !showsResonance)
-            }
-            // Over Home too: the drawer adds and edits servers without leaving it. The onboarding
-            // opens the full form too, when an address it was given fails.
-            if (isEditingServer) ServerFormSheet(store)
-            // The onboarding draws its own scanner, pairing prompt and pairing errors.
-            if (isScanning && !showsResonance) PairingScannerPresenter(store)
-            AppAlerts(store, showsResonance)
         }
         }
     }
