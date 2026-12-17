@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="rootfs/" />
+        <exclude domain="file" path="rootfs_staging/" />
+        <exclude domain="file" path="rootfs_rollback_backup/" />
+        <exclude domain="file" path="user_state/" />
+        <exclude domain="file" path="migration/" />
+        <exclude domain="file" path="runtime/" />
+        <exclude domain="file" path="snapshots/" />
+        <exclude domain="file" path="workspace/" />
+        <exclude domain="file" path="database/" />
+        <exclude domain="file" path="security/" />
+        <exclude domain="file" path="cache/" />
+        <exclude domain="file" path="support/" />
+        <exclude domain="file" path="documents/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="rootfs/" />
+        <exclude domain="file" path="rootfs_staging/" />
+        <exclude domain="file" path="rootfs_rollback_backup/" />
+        <exclude domain="file" path="user_state/" />
+        <exclude domain="file" path="migration/" />
+        <exclude domain="file" path="runtime/" />
+        <exclude domain="file" path="snapshots/" />
+        <exclude domain="file" path="workspace/" />
+        <exclude domain="file" path="database/" />
+        <exclude domain="file" path="security/" />
+        <exclude domain="file" path="cache/" />
+        <exclude domain="file" path="support/" />
+        <exclude domain="file" path="documents/" />
+    </device-transfer>
+</data-extraction-rules>
