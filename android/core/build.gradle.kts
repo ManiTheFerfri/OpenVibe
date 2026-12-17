@@ -4,6 +4,9 @@ plugins {
 
 android {
     namespace = "ai.opencode.core"
+    buildFeatures {
+        buildConfig = true
+    }
     // Shared test support (TestIsolationGuard, eventually) for every module's unit tests.
     testFixtures { enable = true }
 }
