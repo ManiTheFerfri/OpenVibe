@@ -17,6 +17,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import java.io.BufferedInputStream
 import java.io.File
@@ -107,11 +110,16 @@ class AssetRootfsVerifyAndExtractor(
         // Step 1.3.0: Check migration journal FIRST so interrupted Phase 7 upgrades roll back/recover safely
         if (migrationJournalFile.exists()) {
             val rawJournal = runCatching { migrationJournalFile.readText() }.getOrDefault("")
-            if (rawJournal.isNotBlank() && !rawJournal.contains("\"COMPLETED\"")) {
-                throw BootstrapFailureException(
-                    BootstrapFailureReason.MIGRATION_JOURNAL_PRESENT,
-                    "Interrupted upgrade journal found at ${migrationJournalFile.absolutePath}; reconcile before clean install.",
-                )
+            if (rawJournal.isNotBlank()) {
+                val journalState = runCatching {
+                    json.parseToJsonElement(rawJournal).jsonObject["state"]?.jsonPrimitive?.contentOrNull
+                }.getOrNull()
+                if (journalState != "SMOKE_OK" && journalState != "COMPLETED") {
+                    throw BootstrapFailureException(
+                        BootstrapFailureReason.MIGRATION_JOURNAL_PRESENT,
+                        "Interrupted upgrade journal (state=${journalState ?: "unparseable"}) found at ${migrationJournalFile.absolutePath}; reconcile before clean install.",
+                    )
+                }
             }
         }
 
@@ -333,7 +341,7 @@ class AssetRootfsVerifyAndExtractor(
                 }
 
                 // Apply deferred restrictive directory modes from deepest path to shallowest
-                for ((dir, mode) in deferredDirModes.asReversed()) {
+                for ((dir, mode) in deferredDirModes.sortedByDescending { it.first.path.length }) {
                     safeChmod(dir, mode)
                 }
 
@@ -432,8 +440,8 @@ class AssetRootfsVerifyAndExtractor(
         val rootHome = File(rootDir, "root").apply { mkdirs() }
         val gitConfigFile = File(rootHome, ".gitconfig")
         val existingUser = parseExistingGitUserSection(gitConfigFile)
-        val resolvedName = existingUser.first ?: userName
-        val resolvedEmail = existingUser.second ?: userEmail
+        val resolvedName = (existingUser.first ?: userName).replace(Regex("[\r\n]+"), " ").trim()
+        val resolvedEmail = (existingUser.second ?: userEmail).replace(Regex("[\r\n]+"), " ").trim()
         val gitConfigText = buildString {
             appendLine("[user]")
             appendLine("\tname = $resolvedName")
@@ -487,7 +495,8 @@ class AssetRootfsVerifyAndExtractor(
         if (!manifest.compressedSha256Hex.equals(meta.compressedSha256Hex, ignoreCase = true)) return null
         val opencodeBin = File(rootfsDir, "opt/opencode/bin/opencode")
         val nodeBin = File(rootfsDir, "usr/local/bin/node")
-        if (!opencodeBin.isFile || !nodeBin.isFile) return null
+        val bridgeScript = File(rootfsDir, "opt/opencode/bin/openvibe-opencode-bridge.mjs")
+        if (!opencodeBin.isFile || !nodeBin.isFile || !bridgeScript.isFile) return null
         return manifest
     }
 

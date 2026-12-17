@@ -276,6 +276,8 @@ class ProotSeccompSelfTester(
 }
 
 object DefaultProotProcessExecutor : ProotProcessExecutor {
+    private const val MAX_CAPTURED_OUTPUT_CHARS = 65_536
+
     override fun run(
         args: List<String>,
         env: Map<String, String>,
@@ -286,6 +288,7 @@ object DefaultProotProcessExecutor : ProotProcessExecutor {
         pb.environment().putAll(env)
         pb.redirectErrorStream(true)
         val process = pb.start()
+        runCatching { process.outputStream.close() }
         val output = StringBuilder()
         val readerThread = Thread {
             runCatching {
@@ -295,7 +298,10 @@ object DefaultProotProcessExecutor : ProotProcessExecutor {
                         val n = r.read(buf)
                         if (n < 0) break
                         synchronized(output) {
-                            output.append(buf, 0, n)
+                            val remaining = MAX_CAPTURED_OUTPUT_CHARS - output.length
+                            if (remaining > 0) {
+                                output.append(buf, 0, minOf(n, remaining))
+                            }
                         }
                     }
                 }

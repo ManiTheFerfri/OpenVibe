@@ -330,4 +330,40 @@ class M05BootstrapTests {
         assertEquals("console.log('user code');", workspaceMarker.readText())
         assertEquals("encrypted-vault", secretMarker.readText())
     }
+
+    @Test
+    fun migrationJournalBlocksInterruptedStateEvenWithCompletedPathAndAllowsSmokeOk() = runBlocking {
+        val filesRoot = tempDir.newFolder("journal-check")
+        val journalFile = File(filesRoot, "migration/journal.json").apply { parentFile?.mkdirs() }
+        // Interrupted journal whose backupDbPath happens to contain "COMPLETED" must still block!
+        journalFile.writeText(
+            """{"state":"NEW_ROOTFS_PROMOTED_WITH_STATE","backupDbPath":"/data/COMPLETED/opencode.db"}""",
+        )
+        val (archive, sha) = buildTarZst(
+            listOf(
+                TarSpec.Regular("opt/opencode/bin/opencode", "oc".toByteArray(), mode = 0x1ED),
+                TarSpec.Regular("usr/local/bin/node", "nd".toByteArray(), mode = 0x1ED),
+                TarSpec.Regular("opt/opencode/bin/openvibe-opencode-bridge.mjs", "// bridge\n".toByteArray()),
+            ),
+        )
+        val extractor = AssetRootfsVerifyAndExtractor(
+            context = RuntimeEnvironment.getApplication(),
+            filesDir = filesRoot,
+            clock = TestMonotonicClock(),
+            availableBytesProvider = { 4_000_000_000L },
+            abiOverride = "x86_64",
+        )
+        val src = RootfsArchiveSource(makeMeta(sha), archive.size.toLong()) { ByteArrayInputStream(archive) }
+        val blocked = extractor.verifyOrExtractIfNeeded(src)
+        assertTrue(blocked.isFailure)
+        assertEquals(
+            BootstrapFailureReason.MIGRATION_JOURNAL_PRESENT,
+            (blocked.exceptionOrNull() as BootstrapFailureException).reason,
+        )
+
+        // Completed journal (SMOKE_OK) allows extraction cleanly
+        journalFile.writeText("""{"state":"SMOKE_OK","backupDbPath":""}""")
+        val ok = extractor.verifyOrExtractIfNeeded(src)
+        assertTrue(ok.isSuccess)
+    }
 }

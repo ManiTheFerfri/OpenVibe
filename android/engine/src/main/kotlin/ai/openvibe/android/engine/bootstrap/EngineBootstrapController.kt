@@ -3,16 +3,23 @@ package ai.openvibe.android.engine.bootstrap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 class EngineBootstrapController(
     private val extractor: AssetRootfsVerifyAndExtractor,
     private val selfTester: ProotSeccompSelfTester,
 ) {
+    private val controllerMutex = Mutex()
     private val _state = MutableStateFlow<BootstrapUiState>(BootstrapUiState.Idle)
     val state: StateFlow<BootstrapUiState> = _state.asStateFlow()
 
-    suspend fun ensureReady(): Result<BootstrapUiState.Ready> {
+    suspend fun ensureReady(): Result<BootstrapUiState.Ready> = controllerMutex.withLock {
+        ensureReadyLocked()
+    }
+
+    private suspend fun ensureReadyLocked(): Result<BootstrapUiState.Ready> {
         _state.value = BootstrapUiState.Verifying("Checking bundled guest runtime...")
         val manifestResult = extractor.verifyOrExtractIfNeeded { progress ->
             _state.value = BootstrapUiState.Extracting(progress)
@@ -54,7 +61,7 @@ class EngineBootstrapController(
         return Result.success(ready)
     }
 
-    suspend fun retryBootstrap(): Result<BootstrapUiState.Ready> {
+    suspend fun retryBootstrap(): Result<BootstrapUiState.Ready> = controllerMutex.withLock {
         val current = _state.value
         if (current is BootstrapUiState.Failed && !current.allowRetry) {
             return Result.failure(
@@ -64,14 +71,14 @@ class EngineBootstrapController(
                 ),
             )
         }
-        return ensureReady()
+        ensureReadyLocked()
     }
 
     /**
      * Preserves `<filesDir>/workspace/` and `<filesDir>/security/` while wiping corrupt rootfs/staging,
      * then re-extracts and re-runs kernel/runtime self-tests cleanly.
      */
-    suspend fun resetAndReextractRootfs(): Result<BootstrapUiState.Ready> {
+    suspend fun resetAndReextractRootfs(): Result<BootstrapUiState.Ready> = controllerMutex.withLock {
         val current = _state.value
         if (current is BootstrapUiState.Failed && !current.allowResetRootfs) {
             return Result.failure(
@@ -84,6 +91,6 @@ class EngineBootstrapController(
         // Only remove rootfs + staging; never touch workspace/ or security/
         File(extractor.rootfsDir.parentFile, "rootfs_staging").deleteRecursively()
         extractor.rootfsDir.deleteRecursively()
-        return ensureReady()
+        ensureReadyLocked()
     }
 }
