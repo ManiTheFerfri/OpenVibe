@@ -2,6 +2,7 @@ package ai.openvibe.android.feature.transcript
 
 import ai.openvibe.android.feature.transcript.diff.DiffBreakerTrigger
 import ai.openvibe.android.feature.transcript.diff.DiffCircuitBreaker
+import java.nio.charset.StandardCharsets
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -41,5 +42,10 @@ class M19DiffCircuitBreakerTests {
         val bounded = DiffCircuitBreaker.extractBoundedLines("$minifiedLine\nline2", maxLines = 200)
         assertEquals(2, bounded.size)
         assertTrue(bounded[0].endsWith("… [truncated]"))
+
+        // Verify O(1) inline UTF-8 byte counter matches String.toByteArray(UTF_8) across ASCII, Persian, and 4-byte emoji
+        val unicodeSample = "سلام دنیا 🚀 test\nخط دوم 😊\n"
+        val unicodeResult = DiffCircuitBreaker.evaluate(unicodeSample, "")
+        assertEquals(unicodeSample.toByteArray(StandardCharsets.UTF_8).size.toLong(), unicodeResult.totalBytes)
     }
 }

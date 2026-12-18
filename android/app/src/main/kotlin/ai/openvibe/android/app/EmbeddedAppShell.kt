@@ -10,6 +10,7 @@ import ai.opencode.feature.drawer.HomeView
 import ai.opencode.feature.media.MediaView
 import ai.opencode.server.OpenCodeServer
 import ai.openvibe.android.core.database.OpenVibeCoreDatabase
+import ai.openvibe.android.core.database.WorkspaceConflictEntity
 import ai.openvibe.android.core.database.WorkspaceLockState
 import ai.openvibe.android.engine.ipc.GuestPortScanner
 import ai.openvibe.android.engine.runtime.EngineLifecycleRepository
@@ -18,12 +19,21 @@ import ai.openvibe.android.engine.runtime.EngineRuntimeState
 import ai.openvibe.android.engine.runtime.ProotCommandSpecificationBuilder
 import ai.openvibe.android.engine.service.EngineControlBridge
 import ai.openvibe.android.engine.service.EngineForegroundService
-import ai.openvibe.android.workspace.lock.WorkspaceLockCoordinator
+import ai.openvibe.android.feature.drawer.conflict.AbortAndUnlockCoordinator
+import ai.openvibe.android.feature.drawer.conflict.ConflictResolutionChoice
+import ai.openvibe.android.feature.drawer.conflict.ExternalConflictResolutionModal
+import ai.openvibe.android.feature.drawer.editor.CodeEditorSessionManager
 import ai.openvibe.android.feature.drawer.editor.ManualCodeEditorScreen
+import ai.openvibe.android.feature.drawer.tree.WorkspaceContextAction
+import ai.openvibe.android.feature.drawer.tree.WorkspaceFileBadgeResolver
+import ai.openvibe.android.feature.drawer.tree.WorkspaceFileMutationController
+import ai.openvibe.android.feature.drawer.tree.WorkspaceFileTreeDrawer
+import ai.openvibe.android.feature.drawer.tree.WorkspaceTreeNodeUi
 import ai.openvibe.android.feature.media.preview.LocalWebPreviewSheet
 import ai.openvibe.android.feature.media.terminal.AnsiVt100RingBufferParser
 import ai.openvibe.android.feature.media.terminal.EmbeddedTerminalSheet
 import ai.openvibe.android.feature.media.terminal.VirtualizedTerminalCanvas
+import ai.openvibe.android.feature.transcript.diff.SideBySideAndUnifiedDiffViewer
 import ai.openvibe.android.resilience.preview.PreviewLoopbackProxy
 import ai.openvibe.android.ui.state.EngineBadgeUiState
 import ai.openvibe.android.ui.state.OpenVibeWorkspaceUiState
@@ -31,6 +41,10 @@ import ai.openvibe.android.ui.state.ProjectSummaryUiModel
 import ai.openvibe.android.ui.state.TopBannerUiModel
 import ai.openvibe.android.ui.state.UiHarnessConstants
 import ai.openvibe.android.ui.state.WorkspaceLockUiModel
+import ai.openvibe.android.workspace.lock.PauseReconcileChoice
+import ai.openvibe.android.workspace.lock.TurnEndReason
+import ai.openvibe.android.workspace.lock.TurnLockToken
+import ai.openvibe.android.workspace.lock.WorkspaceLockCoordinator
 import ai.openvibe.android.workspace.sync.AndroidPersistedUriGrantAccess
 import ai.openvibe.android.workspace.sync.SafProjectRegistry
 import android.net.Uri
@@ -38,10 +52,14 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -72,6 +90,7 @@ import kotlinx.coroutines.withContext
  * Coordinates cold-start embedded local engine bootstrap + SAF picker ([OpenVibeRootNavHost])
  * and wraps Home inside [AdaptiveWorkspaceScaffold] once an active workspace session loads.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EmbeddedWorkspaceShell(
     store: StoreOf<AppFeature.State, AppFeature.Action>,
@@ -85,6 +104,17 @@ fun EmbeddedWorkspaceShell(
             ?: dependency(EngineLifecycleRepository).also { EngineControlBridge.lifecycleRepository = it }
     }
     val workspaceLocks = remember { dependency(WorkspaceLockCoordinator) }
+    val appFilesRoot = remember(context) { File(context.filesDir, "openvibe") }
+    val editorManager = remember(appFilesRoot, workspaceLocks) {
+        CodeEditorSessionManager(filesDir = appFilesRoot, lockCoordinator = workspaceLocks)
+    }
+    val fileMutations = remember(appFilesRoot, workspaceLocks) {
+        WorkspaceFileMutationController(filesDir = appFilesRoot, lockCoordinator = workspaceLocks)
+    }
+    val openTabs by editorManager.openTabs.collectAsState()
+    val activeTabPath by editorManager.activeTabPath.collectAsState()
+    val tabCapNotice by editorManager.tabCapErrorNotice.collectAsState()
+    val targetFileLocks by workspaceLocks.targetFileLocks.collectAsState()
     val engineSnapshot by engineRepo.snapshot.collectAsState()
     val lockState by workspaceLocks.lockState.collectAsState()
     var projects by remember { mutableStateOf<ImmutableList<ProjectSummaryUiModel>>(persistentListOf()) }
@@ -98,6 +128,12 @@ fun EmbeddedWorkspaceShell(
     val detectedPorts by portScanner.observeDetectedGuestPorts().collectAsState()
     var activePreviewPort by remember { mutableStateOf<Int?>(null) }
     var showTerminalSheet by remember { mutableStateOf(false) }
+    var showFilesDrawerSheet by remember { mutableStateOf(false) }
+    var showDiffView by remember { mutableStateOf(false) }
+    var showConflictModal by remember { mutableStateOf(false) }
+    var treeRefreshTick by remember { mutableStateOf(0) }
+    var treeNodes by remember { mutableStateOf<List<WorkspaceTreeNodeUi>>(emptyList()) }
+    var unresolvedConflicts by remember { mutableStateOf<List<WorkspaceConflictEntity>>(emptyList()) }
 
     DisposableEffect(previewProxy) {
         onDispose { previewProxy.stop() }
@@ -121,6 +157,29 @@ fun EmbeddedWorkspaceShell(
         }
     }
 
+    LaunchedEffect(activeProject, treeRefreshTick, targetFileLocks, openTabs) {
+        val project = activeProject ?: return@LaunchedEffect
+        val conflicts = withContext(Dispatchers.IO) {
+            runCatching {
+                dependency(OpenVibeCoreDatabase).workspaceConflictAndLockDao()
+                    .listConflictsForProject(project.projectUuid)
+                    .filter { it.resolved == 0 }
+            }.getOrDefault(emptyList())
+        }
+        unresolvedConflicts = conflicts
+        val modifiedSet = openTabs.filter { it.isDirty }.mapTo(HashSet()) { it.relativePath }
+        val conflictSet = conflicts.mapTo(HashSet()) { it.relativePath }
+        treeNodes = withContext(Dispatchers.IO) {
+            scanWorkspaceTreeUiNodes(
+                workspaceDir = File(File(appFilesRoot, "workspace"), project.projectUuid),
+                targetFileLocks = targetFileLocks,
+                modifiedPaths = modifiedSet,
+                conflictPaths = conflictSet,
+                syncHeavyDependencies = project.syncHeavyDependenciesEnabled,
+            )
+        }
+    }
+
     BackHandler(enabled = hasHome && showProjectPicker) {
         showProjectPicker = false
     }
@@ -136,6 +195,29 @@ fun EmbeddedWorkspaceShell(
                 password = ProotCommandSpecificationBuilder.generate256BitBase64UrlSecret(),
             )
             store.send(AppFeature.Action.EmbeddedServerSelected(server))
+        }
+    }
+
+    val handleTreeContextAction: (WorkspaceTreeNodeUi?, WorkspaceContextAction) -> Unit = { node, action ->
+        val projId = activeProject?.projectUuid
+        if (projId != null) {
+            scope.launch(Dispatchers.IO) {
+                when (action) {
+                    WorkspaceContextAction.NEW_FILE -> {
+                        val base = if (node?.isDirectory == true) "${node.relativePath}/" else ""
+                        fileMutations.createNewFile(projId, "${base}untitled_${System.currentTimeMillis()}.txt")
+                    }
+                    WorkspaceContextAction.NEW_FOLDER -> {
+                        val base = if (node?.isDirectory == true) "${node.relativePath}/" else ""
+                        fileMutations.createNewFolder(projId, "${base}folder_${System.currentTimeMillis()}")
+                    }
+                    WorkspaceContextAction.DELETE -> if (node != null) {
+                        fileMutations.deletePath(projId, node.relativePath)
+                    }
+                    WorkspaceContextAction.RENAME -> Unit
+                }
+                treeRefreshTick++
+            }
         }
     }
 
@@ -171,26 +253,173 @@ fun EmbeddedWorkspaceShell(
             onOpenSettings = {
                 store.send(AppFeature.Action.Home(HomeFeature.Action.SettingsTapped))
             },
+            sideInspectorPane = {
+                WorkspaceFileTreeDrawer(
+                    nodes = treeNodes,
+                    lockState = lockState,
+                    onSelectFile = { node ->
+                        val projId = activeProject?.projectUuid
+                        if (!node.isDirectory && projId != null) {
+                            scope.launch {
+                                if (editorManager.openOrFocusTab(projId, node.relativePath).isSuccess) {
+                                    selectedTab = WorkspaceTab.CODE_AND_DIFFS
+                                    showDiffView = false
+                                }
+                            }
+                        }
+                    },
+                    onContextAction = handleTreeContextAction,
+                )
+            },
             timelineContent = {
                 Box(modifier.fillMaxSize()) {
                     MediaView { HomeView(home) }
                 }
             },
             codeDiffsContent = {
-                Box(Modifier.fillMaxSize().testTag("openvibe_code_diffs_pane")) {
-                    ManualCodeEditorScreen(
-                        openTabs = emptyList(),
-                        activeTabPath = null,
-                        lockState = WorkspaceLockState.UNLOCKED_USER_EDITABLE,
-                        onSelectTab = {},
-                        onCloseTab = {},
-                        onContentChanged = { _, _ -> },
-                        onSaveTab = {},
-                        onFontSizeChanged = { _, _ -> },
-                        onPauseAndEdit = {},
-                        onResumeAgent = {},
-                        onAbortAndUnlock = {},
-                    )
+                val activeTab = openTabs.firstOrNull { it.relativePath == activeTabPath } ?: openTabs.firstOrNull()
+                val pauseTurn = {
+                    val projId = activeProject?.projectUuid
+                    val turnId = engineSnapshot.activeTurnUuid ?: "manual-pause"
+                    if (projId != null) {
+                        scope.launch { workspaceLocks.pauseTurnForManualEdit(projId, turnId) }
+                    }
+                }
+                val resumeAgent = {
+                    val projId = activeProject?.projectUuid
+                    val turnId = engineSnapshot.activeTurnUuid ?: "manual-pause"
+                    if (projId != null) {
+                        scope.launch {
+                            workspaceLocks.resumeFromPausedEdit(
+                                projId,
+                                turnId,
+                                PauseReconcileChoice.APPLY_MANUAL_EDITS,
+                            )
+                        }
+                    }
+                }
+                val abortAndUnlock = {
+                    val projId = activeProject?.projectUuid
+                    if (projId != null) {
+                        val turnToken = TurnLockToken(
+                            projectUuid = projId,
+                            sessionId = engineSnapshot.activeSessionId ?: "active",
+                            turnUuid = engineSnapshot.activeTurnUuid ?: "manual-abort",
+                            issuedAtElapsedMs = 0L,
+                        )
+                        scope.launch {
+                            engineRepo.haltActiveTurn(turnToken.turnUuid)
+                            workspaceLocks.releaseAfterAgentTurn(turnToken, TurnEndReason.HALTED_BY_USER)
+                        }
+                    }
+                }
+                Column(Modifier.fillMaxSize().testTag("openvibe_code_diffs_pane")) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { showFilesDrawerSheet = true },
+                            modifier = Modifier.heightIn(min = UiHarnessConstants.MIN_TOUCH_TARGET_DP),
+                        ) {
+                            Text("Files (${treeNodes.size})")
+                        }
+                        if (activeTab != null) {
+                            OutlinedButton(
+                                onClick = { showDiffView = !showDiffView },
+                                modifier = Modifier.heightIn(min = UiHarnessConstants.MIN_TOUCH_TARGET_DP),
+                            ) {
+                                Text(if (showDiffView) "Editor" else "Diff")
+                            }
+                        }
+                        if (unresolvedConflicts.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = { showConflictModal = true },
+                                modifier = Modifier.heightIn(min = UiHarnessConstants.MIN_TOUCH_TARGET_DP),
+                            ) {
+                                Text("Conflicts (${unresolvedConflicts.size})")
+                            }
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        if (showDiffView && activeTab != null) {
+                            SideBySideAndUnifiedDiffViewer(
+                                relativePath = activeTab.relativePath,
+                                beforeText = activeTab.savedDiskContent,
+                                afterText = activeTab.content,
+                            )
+                        } else {
+                            ManualCodeEditorScreen(
+                                openTabs = openTabs,
+                                activeTabPath = activeTabPath,
+                                lockState = lockState,
+                                noticeMessage = tabCapNotice,
+                                onSelectTab = { path ->
+                                    val projId = activeProject?.projectUuid ?: return@ManualCodeEditorScreen
+                                    scope.launch { editorManager.openOrFocusTab(projId, path) }
+                                },
+                                onCloseTab = { path -> editorManager.closeTab(path) },
+                                onContentChanged = { path, updated -> editorManager.updateTabContent(path, updated) },
+                                onSaveTab = { path ->
+                                    scope.launch(Dispatchers.IO) {
+                                        editorManager.saveTab(path)
+                                        treeRefreshTick++
+                                    }
+                                },
+                                onFontSizeChanged = { path, sizeSp -> editorManager.updateFontSize(path, sizeSp) },
+                                onPauseAndEdit = { pauseTurn() },
+                                onResumeAgent = { resumeAgent() },
+                                onAbortAndUnlock = { abortAndUnlock() },
+                                onDismissNotice = { editorManager.dismissNotice() },
+                            )
+                        }
+                    }
+                    if (showFilesDrawerSheet) {
+                        ModalBottomSheet(onDismissRequest = { showFilesDrawerSheet = false }) {
+                            Box(Modifier.fillMaxWidth().fillMaxHeight(0.75f)) {
+                                WorkspaceFileTreeDrawer(
+                                    nodes = treeNodes,
+                                    lockState = lockState,
+                                    onSelectFile = { node ->
+                                        val projId = activeProject?.projectUuid
+                                        if (!node.isDirectory && projId != null) {
+                                            scope.launch {
+                                                if (editorManager.openOrFocusTab(projId, node.relativePath).isSuccess) {
+                                                    showDiffView = false
+                                                    showFilesDrawerSheet = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onContextAction = handleTreeContextAction,
+                                )
+                            }
+                        }
+                    }
+                    if (showConflictModal && unresolvedConflicts.isNotEmpty()) {
+                        ExternalConflictResolutionModal(
+                            conflicts = unresolvedConflicts,
+                            onResolveConflict = { conflict, choice ->
+                                scope.launch(Dispatchers.IO) {
+                                    if (choice == ConflictResolutionChoice.KEEP_INTERNAL) {
+                                        dependency(OpenVibeCoreDatabase).workspaceConflictAndLockDao()
+                                            .markConflictResolved(conflict.conflictId, exportedToSaf = 0)
+                                    } else {
+                                        dependency(OpenVibeCoreDatabase).workspaceConflictAndLockDao()
+                                            .markConflictResolved(conflict.conflictId, exportedToSaf = 1)
+                                    }
+                                    treeRefreshTick++
+                                }
+                            },
+                            onAbortAndUnlock = {
+                                abortAndUnlock()
+                                showConflictModal = false
+                            },
+                            onDismiss = { showConflictModal = false },
+                        )
+                    }
                 }
             },
             terminalContent = {
@@ -336,4 +565,43 @@ private fun EngineLifecycleSnapshot.toBadgeUiState(): EngineBadgeUiState = when 
         canRetry = true,
         canResetRootfs = true,
     )
+}
+
+private fun scanWorkspaceTreeUiNodes(
+    workspaceDir: File,
+    targetFileLocks: Map<String, ai.openvibe.android.workspace.lock.ActiveFileLockDescriptor>,
+    modifiedPaths: Set<String>,
+    conflictPaths: Set<String>,
+    syncHeavyDependencies: Boolean,
+): List<WorkspaceTreeNodeUi> {
+    if (!workspaceDir.isDirectory) return emptyList()
+    val result = ArrayList<WorkspaceTreeNodeUi>()
+    fun walk(dir: File, relPrefix: String, depth: Int) {
+        if (result.size >= 500 || depth > 8) return
+        val children = dir.listFiles()?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })) ?: return
+        for (child in children) {
+            if (result.size >= 500) break
+            if (java.nio.file.Files.isSymbolicLink(child.toPath())) continue
+            if (child.name == ".git" || child.name == ".openvibe") continue
+            val rel = if (relPrefix.isEmpty()) child.name else "$relPrefix/${child.name}"
+            result += WorkspaceTreeNodeUi(
+                relativePath = rel,
+                displayName = child.name,
+                isDirectory = child.isDirectory,
+                depth = depth,
+                badge = WorkspaceFileBadgeResolver.resolveBadge(
+                    relativePath = rel,
+                    targetLocks = targetFileLocks,
+                    modifiedPaths = modifiedPaths,
+                    conflictPaths = conflictPaths,
+                    syncHeavyDependencies = syncHeavyDependencies,
+                ),
+            )
+            if (child.isDirectory && child.name != "node_modules" && child.name != ".venv") {
+                walk(child, rel, depth + 1)
+            }
+        }
+    }
+    walk(workspaceDir, "", 0)
+    return result
 }

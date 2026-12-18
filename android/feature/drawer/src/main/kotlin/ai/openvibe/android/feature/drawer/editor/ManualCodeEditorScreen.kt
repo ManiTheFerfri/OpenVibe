@@ -9,7 +9,9 @@ import ai.openvibe.android.ui.state.UiHarnessConstants
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,7 +32,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -231,16 +235,26 @@ fun ManualCodeEditorScreen(
                 }
             }
 
+            val latestFontSize by rememberUpdatedState(activeTab.fontSizeSp)
             LtrCodeSubtree(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .background(colors.codeBand)
-                    .pointerInput(activeTab.relativePath, activeTab.fontSizeSp) {
-                        detectTransformGestures { _, _, zoom, _ ->
-                            if (zoom != 1.0f) {
-                                onFontSizeChanged(activeTab.relativePath, activeTab.fontSizeSp * zoom)
-                            }
+                    .pointerInput(activeTab.relativePath) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2) {
+                                    val zoom = event.calculateZoom()
+                                    if (zoom != 1.0f) {
+                                        onFontSizeChanged(activeTab.relativePath, latestFontSize * zoom)
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
                         }
                     },
             ) {

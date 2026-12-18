@@ -192,4 +192,24 @@ class M19EditorDrawerAndConflictTests {
             mockServer.shutdown()
         }
     }
+
+    @Test
+    fun renameAndEditorRejectPathTraversalAndDoubleDotInSegments() {
+        val (filesDir, lockCoordinator) = workspaceSetup()
+        val outsideSecret = File(File(filesDir, "security"), "secrets.bin").apply {
+            parentFile?.mkdirs()
+            writeText("SECRET_KEY_VALUE", StandardCharsets.UTF_8)
+        }
+        val mutations = WorkspaceFileMutationController(filesDir, lockCoordinator)
+        assertTrue(mutations.renamePath("proj-1", "../../security/secrets.bin", "stolen.bin").isFailure)
+        assertTrue(outsideSecret.exists())
+
+        val manager = CodeEditorSessionManager(filesDir = filesDir, lockCoordinator = lockCoordinator)
+        val dotFile = File(File(filesDir, "workspace"), "proj-1/my..notes.txt").apply {
+            writeText("valid double dot filename", StandardCharsets.UTF_8)
+        }
+        assertTrue(dotFile.exists())
+        val openResult = runBlocking { manager.openOrFocusTab("proj-1", "my..notes.txt") }
+        assertTrue(openResult.isSuccess)
+    }
 }

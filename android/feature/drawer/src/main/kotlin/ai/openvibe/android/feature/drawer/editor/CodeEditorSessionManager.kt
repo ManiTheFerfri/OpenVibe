@@ -10,6 +10,7 @@ import androidx.compose.runtime.Immutable
 import java.io.File
 import java.io.FileInputStream
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -71,8 +72,13 @@ class CodeEditorSessionManager(
         initialLine: Int = 0,
     ): Result<OpenCodeTabState> = withContext(Dispatchers.IO) {
         runCatching {
-            val normalizedRel = relativePath.trim().replace('\\', '/').trimStart('/')
-            require(normalizedRel.isNotBlank() && !normalizedRel.contains("..") && !normalizedRel.contains('\u0000')) {
+            val normalizedRel = relativePath.trim().replace('\\', '/').trimStart('/').trimEnd('/')
+            val segments = normalizedRel.split('/')
+            require(
+                normalizedRel.isNotBlank() &&
+                    !normalizedRel.contains('\u0000') &&
+                    segments.none { it.isEmpty() || it == "." || it == ".." },
+            ) {
                 "Invalid workspace relative path: '$relativePath'"
             }
 
@@ -91,8 +97,15 @@ class CodeEditorSessionManager(
                 }
             }
 
-            val workspaceRoot = File(File(filesDir, "workspace"), projectUuid)
-            val targetFile = File(workspaceRoot, normalizedRel)
+            val workspaceRoot = File(File(filesDir, "workspace"), projectUuid).canonicalFile
+            var cursor = workspaceRoot
+            for (segment in segments) {
+                cursor = File(cursor, segment)
+                if (Files.isSymbolicLink(cursor.toPath())) {
+                    throw SecurityException("Symlink blocked in code editor: $normalizedRel")
+                }
+            }
+            val targetFile = cursor
             require(targetFile.exists() && targetFile.isFile) {
                 "File does not exist in project workspace: $normalizedRel"
             }

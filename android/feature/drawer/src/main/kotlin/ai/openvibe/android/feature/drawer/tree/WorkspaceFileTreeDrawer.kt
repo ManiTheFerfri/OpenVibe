@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 
 @Immutable
 data class WorkspaceTreeNodeUi(
@@ -108,27 +109,42 @@ class WorkspaceFileMutationController(
     private val lockCoordinator: WorkspaceLockCoordinator,
     private val writer: ManualWorkspaceFileWriter = ManualWorkspaceFileWriter(filesDir, lockCoordinator),
 ) {
+    private fun resolveSafeTarget(projectUuid: String, relativePath: String): Pair<File, File> {
+        val clean = relativePath.trim().replace('\\', '/').trimStart('/').trimEnd('/')
+        require(clean.isNotEmpty() && !clean.contains('\u0000')) { "Invalid relative path: '$relativePath'" }
+        val segments = clean.split('/')
+        require(segments.none { it.isEmpty() || it == "." || it == ".." }) { "Path traversal blocked: '$relativePath'" }
+        val root = File(File(filesDir, "workspace"), projectUuid).canonicalFile
+        var cursor = root
+        for (segment in segments) {
+            cursor = File(cursor, segment)
+            if (Files.isSymbolicLink(cursor.toPath())) {
+                throw SecurityException("Symlink blocked in workspace mutation path: '$relativePath'")
+            }
+        }
+        val canonTarget = cursor.canonicalPath
+        require(canonTarget.startsWith(root.canonicalPath + File.separator)) {
+            "Path escape blocked: '$relativePath'"
+        }
+        return root to cursor
+    }
+
     fun createNewFile(projectUuid: String, relativePath: String): Result<File> = runCatching {
+        resolveSafeTarget(projectUuid, relativePath)
         writer.writeFile(projectUuid, relativePath, "".toByteArray(StandardCharsets.UTF_8))
     }
 
     fun createNewFolder(projectUuid: String, relativePath: String): Result<File> = runCatching {
         lockCoordinator.assertManualWritePermitted(projectUuid, relativePath)
-        val root = File(File(filesDir, "workspace"), projectUuid)
-        val target = File(root, relativePath)
-        require(target.canonicalPath.startsWith(root.canonicalPath + File.separator)) {
-            "Path escape blocked"
-        }
+        val (_, target) = resolveSafeTarget(projectUuid, relativePath)
         target.mkdirs()
         target
     }
 
     fun renamePath(projectUuid: String, oldRel: String, newRel: String): Result<File> = runCatching {
         lockCoordinator.assertManualWritePermitted(projectUuid, oldRel)
-        val root = File(File(filesDir, "workspace"), projectUuid)
-        val src = File(root, oldRel)
-        val dst = File(root, newRel)
-        require(dst.canonicalPath.startsWith(root.canonicalPath + File.separator)) { "Path escape blocked" }
+        val (_, src) = resolveSafeTarget(projectUuid, oldRel)
+        val (_, dst) = resolveSafeTarget(projectUuid, newRel)
         dst.parentFile?.mkdirs()
         check(src.renameTo(dst)) { "Failed renaming $oldRel -> $newRel" }
         dst
@@ -136,9 +152,7 @@ class WorkspaceFileMutationController(
 
     fun deletePath(projectUuid: String, relativePath: String): Result<Boolean> = runCatching {
         lockCoordinator.assertManualWritePermitted(projectUuid, relativePath)
-        val root = File(File(filesDir, "workspace"), projectUuid)
-        val target = File(root, relativePath)
-        require(target.canonicalPath.startsWith(root.canonicalPath + File.separator)) { "Path escape blocked" }
+        val (_, target) = resolveSafeTarget(projectUuid, relativePath)
         target.deleteRecursively()
     }
 }

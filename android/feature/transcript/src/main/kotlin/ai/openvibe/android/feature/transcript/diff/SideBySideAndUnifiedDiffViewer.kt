@@ -42,7 +42,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import java.nio.charset.StandardCharsets
 
 enum class DiffDisplayMode {
     UNIFIED,
@@ -60,6 +59,8 @@ data class DiffCircuitBreakerResult(
     val tripped: Boolean,
     val trigger: DiffBreakerTrigger? = null,
     val totalLines: Int = 0,
+    val beforeLines: Int = 0,
+    val afterLines: Int = 0,
     val totalBytes: Long = 0L,
     val maxLineChars: Int = 0,
 )
@@ -107,6 +108,8 @@ object DiffCircuitBreaker {
             tripped = trigger != null,
             trigger = trigger,
             totalLines = totalLines,
+            beforeLines = b.lineCount,
+            afterLines = a.lineCount,
             totalBytes = totalBytes,
             maxLineChars = maxChars,
         )
@@ -178,21 +181,36 @@ object DiffCircuitBreaker {
         var lines = 1
         var curLen = 0
         var maxLen = 0
+        var utf8Bytes = 0L
         var i = 0
-        while (i < text.length) {
+        val len = text.length
+        while (i < len) {
             val ch = text[i]
             if (ch == '\n') {
                 if (curLen > maxLen) maxLen = curLen
                 curLen = 0
                 lines++
+                utf8Bytes += 1L
             } else if (ch != '\r') {
                 curLen++
+                val code = ch.code
+                utf8Bytes += when {
+                    code < 0x80 -> 1L
+                    code < 0x800 -> 2L
+                    Character.isHighSurrogate(ch) && i + 1 < len && Character.isLowSurrogate(text[i + 1]) -> {
+                        curLen++
+                        i++
+                        4L
+                    }
+                    else -> 3L
+                }
+            } else {
+                utf8Bytes += 1L
             }
             i++
         }
         if (curLen > maxLen) maxLen = curLen
-        val utf8Len = text.toByteArray(StandardCharsets.UTF_8).size.toLong()
-        return ScanMetrics(lineCount = lines, maxLineChars = maxLen, utf8Bytes = utf8Len)
+        return ScanMetrics(lineCount = lines, maxLineChars = maxLen, utf8Bytes = utf8Bytes)
     }
 }
 
@@ -347,6 +365,7 @@ fun SideBySideAndUnifiedDiffViewer(
                 }
 
                 if (breaker.tripped) {
+                    val maxFileLines = maxOf(breaker.beforeLines, breaker.afterLines)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -360,6 +379,7 @@ fun SideBySideAndUnifiedDiffViewer(
                         ) { Text("Prev 200", style = OpenCodeTextStyles.caption2) }
                         OutlinedButton(
                             onClick = { chunkOffset += UiHarnessConstants.DIFF_TRUNCATED_PREVIEW_LINES },
+                            enabled = chunkOffset + UiHarnessConstants.DIFF_TRUNCATED_PREVIEW_LINES < maxFileLines,
                             modifier = Modifier.heightIn(min = UiHarnessConstants.MIN_TOUCH_TARGET_DP),
                         ) { Text("Next 200", style = OpenCodeTextStyles.caption2) }
                     }
