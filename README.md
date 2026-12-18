@@ -110,6 +110,39 @@ cd android
 
 ---
 
-## License
+## Release Signing & Verification
 
-This project is licensed under the [MIT License](LICENSE). Third-party bundled components retain their respective licenses.
+Every official GitHub Release publishes:
+- `openvibe-<version>-arm64-v8a.apk` and `openvibe-<version>-x86_64.apk`
+- `manifest.json` and detached ECDSA P-256 signature `manifest.json.sig`
+- `SHA256SUMS.txt`
+
+Verify downloaded artifacts before installing:
+
+```bash
+# 1. Verify file integrity
+sha256sum -c SHA256SUMS.txt
+
+# 2. Verify APK Signature Scheme v2
+apksigner verify --verbose --print-certs openvibe-<version>-arm64-v8a.apk
+
+# 3. Verify manifest.json.sig against the pinned ECDSA P-256 public key
+printf '%s' 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEruiMbZ1Z0Rar8ty3+85krZlO3DfzN8VDxCXNjwbbzdb7E9HBMv96fn/nvuRXqqmu++GTcZF4H5TNN/orr26T3w==' \
+  | base64 -d > openvibe_release_pub.der
+openssl dgst -sha256 -verify openvibe_release_pub.der -keyform DER \
+  -signature manifest.json.sig manifest.json
+```
+
+---
+
+## License & Governance
+
+| Scope | Policy / License |
+|---|---|
+| Original OpenVibe source code (`ai.openvibe.*`, `rootfs-builder/` scripts & patches) | [MIT License](LICENSE) |
+| Documentation & original project configuration/templates | [MIT License](LICENSE) |
+| Project name, logos, and `ai.openvibe.android` app identity | [TRADEMARKS.md](TRADEMARKS.md) |
+| Bundled third-party runtimes, binaries, Debian packages, fonts & libraries | [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) |
+| Contributions, DCO (`Signed-off-by`) & SPDX headers | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| Vulnerability disclosure | [SECURITY.md](SECURITY.md) |
+| Community standards | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) |

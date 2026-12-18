@@ -17,7 +17,7 @@ Only the latest release on `main` receives security fixes and signed update mani
   - `network_security_config.xml` blocks cleartext non-loopback HTTP globally while allowing loopback (`127.0.0.1`, `localhost`, `::1`).
   - Microphone, voice call, local network scan, and cloud push messaging permissions are permanently stripped from the merged Android manifest.
 - **Signed Autonomous Updates:**
-  - Self-update manifests require valid detached **ECDSA P-256 (`SHA256withECDSA`)** signatures, monotonic `version_code` and `rootfs_schema_version` checks, exact SHA-256 payload verification, and X.509 APK signer continuity checks before `PackageInstaller` commits an update.
+  - Self-update manifests require valid detached **ECDSA P-256 (`SHA256withECDSA`)** signatures, monotonic `version_code` and `rootfs_schema_version` checks, exact SHA-256 payload verification, and X.509 APK signer continuity checks before `PackageInstaller` commits an update. See [Release Signing & Verification](README.md#release-signing--verification) for manual verification commands.
 
 ## Reporting a Vulnerability
 

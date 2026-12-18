@@ -46,3 +46,12 @@ cd android
 
 - **Supported Device Architectures:** `arm64-v8a` (64-bit ARM devices) and `x86_64` (64-bit tablets, Chromebooks, and emulators). 32-bit `armeabi-v7a` is unsupported because OpenCode `v2.5.1` (Bun runtime) and Node.js `v24` require 64-bit Linux environments.
 - **UI & Engine Separation:** Keep business logic, credential vaulting, storage binding, and process management inside `:core`, `:workspace`, `:engine`, `:resilience`, `:recovery`, and `:updater`, keeping Compose UI lean and responsive.
+
+## Licensing & Contribution Governance (DCO)
+
+- **Inbound = Outbound License:** By submitting a pull request, patch, or other contribution to OpenVibe, you agree that your contribution is licensed under the repository's [MIT License](LICENSE).
+- **Developer Certificate of Origin (DCO 1.1):** Please certify that you wrote or have the right to submit your changes by adding a `Signed-off-by:` trailer to commit messages (`git commit -s`), affirming the [Developer Certificate of Origin v1.1](https://developercertificate.org/).
+- **SPDX Headers for New Files:** Include an SPDX identifier header at the top of newly authored OpenVibe source files:
+  - Kotlin / Java / JS: `// SPDX-License-Identifier: MIT`
+  - Shell / Python: `# SPDX-License-Identifier: MIT` (on line 2, below the shebang)
+- **Third-Party Code:** Do not introduce new bundled binaries or dependencies without documenting their license in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). See [TRADEMARKS.md](TRADEMARKS.md) for brand and fork naming guidelines.
