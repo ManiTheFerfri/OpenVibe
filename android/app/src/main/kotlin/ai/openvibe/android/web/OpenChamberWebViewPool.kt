@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 package ai.openvibe.android.web
 
+import ai.openvibe.android.core.net.AllowedOrigin
 import android.content.Context
+import android.content.MutableContextWrapper
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import androidx.compose.runtime.Stable
-import java.net.URI
 
 data class PooledWebSlot(
     val webView: OpenChamberWebView,
     val profileHandle: WebProfileHandle,
+    var allowedOrigin: AllowedOrigin,
     var loadedUrl: String? = null,
     var sessionFingerprint: String? = null,
     var isPageReady: Boolean = false,
@@ -21,10 +25,14 @@ data class PooledWebSlot(
  * Keeps warm, profile-isolated [OpenChamberWebView] instances (at most one local loopback slot and
  * one active remote slot) alive across Compose navigation between Home / WebScreen / Settings,
  * making switching tabs or opening Settings/Folder Picker instantaneous with zero session reload.
+ *
+ * Always backs WebViews with `MutableContextWrapper(context.applicationContext)` so the pool
+ * never leaks an `Activity` reference across configuration changes or navigation.
  */
 @Stable
 class OpenChamberWebViewPool {
     private val slots = LinkedHashMap<String, PooledWebSlot>(2)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun acquireOrCreate(
         context: Context,
@@ -34,11 +42,21 @@ class OpenChamberWebViewPool {
         onPageReadyChanged: (Boolean) -> Unit,
         onLoadFailure: (String) -> Unit,
         onOpenControlRoom: () -> Unit,
+        onNotice: (String) -> Unit = {},
+        backgroundColor: Int? = null,
     ): PooledWebSlot {
-        val key = if (targetId == "local") "local" else "remote:$targetId"
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "OpenChamberWebViewPool.acquireOrCreate must be called on the main thread"
+        }
+        val key = keyForTargetId(targetId)
+        val parsedOrigin = AllowedOrigin.parse(baseUrl)
+            ?: throw IllegalArgumentException("Invalid chamber base URL: ${AllowedOrigin.redactUrlForError(baseUrl)}")
+
         val existing = slots[key]
         if (existing != null) {
-            existing.webView.updateAllowedOrigin(baseUrl)
+            existing.allowedOrigin = parsedOrigin
+            existing.webView.updateAllowedOrigin(parsedOrigin)
+            if (backgroundColor != null) existing.webView.updateThemeBackground(backgroundColor)
             existing.webView.onRequestFileChooser = onRequestFileChooser
             existing.webView.onPageReadyChanged = { ready ->
                 existing.isPageReady = ready
@@ -46,6 +64,7 @@ class OpenChamberWebViewPool {
             }
             existing.webView.onLoadFailure = onLoadFailure
             existing.webView.onOpenControlRoom = onOpenControlRoom
+            existing.webView.onNotice = onNotice
             (existing.webView.parent as? ViewGroup)?.removeView(existing.webView)
             return existing
         }
@@ -58,34 +77,57 @@ class OpenChamberWebViewPool {
             }
         }
 
-        val originHost = runCatching { URI(baseUrl).host?.lowercase().orEmpty() }.getOrDefault("127.0.0.1")
+        val appWrappedContext = MutableContextWrapper(context.applicationContext)
         lateinit var createdSlot: PooledWebSlot
-        val webView = OpenChamberWebView(
-            context = context,
-            targetKey = key,
-            allowedOriginHost = originHost,
-            onRequestFileChooser = onRequestFileChooser,
-            onPageReadyChanged = { ready ->
-                createdSlot.isPageReady = ready
-                onPageReadyChanged(ready)
-            },
-            onLoadFailure = onLoadFailure,
-            onRenderGone = { deadKey ->
-                evict(deadKey)
-                onLoadFailure("WebView renderer restarted. Reloading session...")
-            },
-            onOpenControlRoom = onOpenControlRoom,
-        )
+        val webView = if (backgroundColor != null) {
+            OpenChamberWebView(
+                context = appWrappedContext,
+                targetKey = key,
+                allowedOrigin = parsedOrigin,
+                onRequestFileChooser = onRequestFileChooser,
+                onPageReadyChanged = { ready ->
+                    createdSlot.isPageReady = ready
+                    onPageReadyChanged(ready)
+                },
+                onLoadFailure = onLoadFailure,
+                onRenderGone = { deadKey ->
+                    evict(deadKey)
+                    onLoadFailure("WebView renderer restarted. Reloading session...")
+                },
+                onOpenControlRoom = onOpenControlRoom,
+                onNotice = onNotice,
+                initialBackgroundColor = backgroundColor,
+            )
+        } else {
+            OpenChamberWebView(
+                context = appWrappedContext,
+                targetKey = key,
+                allowedOrigin = parsedOrigin,
+                onRequestFileChooser = onRequestFileChooser,
+                onPageReadyChanged = { ready ->
+                    createdSlot.isPageReady = ready
+                    onPageReadyChanged(ready)
+                },
+                onLoadFailure = onLoadFailure,
+                onRenderGone = { deadKey ->
+                    evict(deadKey)
+                    onLoadFailure("WebView renderer restarted. Reloading session...")
+                },
+                onOpenControlRoom = onOpenControlRoom,
+                onNotice = onNotice,
+            )
+        }
         val profile = WebSessionProfiles.applyToWebView(webView, targetId)
-        createdSlot = PooledWebSlot(webView = webView, profileHandle = profile)
+        createdSlot = PooledWebSlot(
+            webView = webView,
+            profileHandle = profile,
+            allowedOrigin = parsedOrigin,
+        )
         slots[key] = createdSlot
         return createdSlot
     }
 
-    fun getSlot(targetId: String): PooledWebSlot? {
-        val key = if (targetId == "local") "local" else "remote:$targetId"
-        return slots[key]
-    }
+    fun getSlot(targetId: String): PooledWebSlot? = slots[keyForTargetId(targetId)]
 
     fun evict(targetKeyOrId: String) {
         val key = if (targetKeyOrId.startsWith("remote:") || targetKeyOrId == "local") {
@@ -93,26 +135,71 @@ class OpenChamberWebViewPool {
         } else {
             "remote:$targetKeyOrId"
         }
-        slots.remove(key)?.webView?.destroy()
+        runOnMain {
+            slots.remove(key)?.webView?.destroy()
+        }
     }
 
     fun evictInactive(keepTargetId: String? = null) {
-        val keepKey = when {
-            keepTargetId == null -> null
-            keepTargetId == "local" -> "local"
-            else -> "remote:$keepTargetId"
+        val keepKey = keepTargetId?.let(::keyForTargetId)
+        runOnMain {
+            val toEvict = slots.keys.filter { it != keepKey }
+            for (k in toEvict) {
+                slots.remove(k)?.webView?.destroy()
+            }
         }
-        val toEvict = slots.keys.filter { it != keepKey }
-        for (k in toEvict) {
-            slots.remove(k)?.webView?.destroy()
+    }
+
+    fun pauseInactive(activeTargetId: String? = null) {
+        val activeKey = activeTargetId?.let(::keyForTargetId)
+        runOnMain {
+            for ((k, slot) in slots) {
+                if (k != activeKey) {
+                    runCatching { slot.webView.onPause() }
+                }
+            }
+        }
+    }
+
+    fun onPause() {
+        runOnMain {
+            for (slot in slots.values) {
+                runCatching { slot.webView.onPause() }
+            }
+        }
+    }
+
+    fun onResume(activeTargetId: String? = null) {
+        val activeKey = activeTargetId?.let(::keyForTargetId)
+        runOnMain {
+            for ((k, slot) in slots) {
+                if (k == activeKey) {
+                    runCatching { slot.webView.onResume() }
+                } else {
+                    runCatching { slot.webView.onPause() }
+                }
+            }
         }
     }
 
     fun destroyAll() {
-        val all = slots.values.toList()
-        slots.clear()
-        for (slot in all) {
-            slot.webView.destroy()
+        runOnMain {
+            val all = slots.values.toList()
+            slots.clear()
+            for (slot in all) {
+                slot.webView.destroy()
+            }
+        }
+    }
+
+    private fun keyForTargetId(targetId: String): String =
+        if (targetId == "local") "local" else "remote:$targetId"
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
         }
     }
 }

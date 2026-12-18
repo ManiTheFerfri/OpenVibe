@@ -11,9 +11,11 @@ import ai.openvibe.android.web.PooledWebSlot
 import ai.openvibe.android.web.WebAuthOutcome
 import ai.openvibe.android.web.WebSessionAuthenticator
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.MimeTypeMap
 import android.webkit.ValueCallback
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -55,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -67,6 +70,8 @@ import androidx.core.view.WindowCompat
 import androidx.webkit.WebViewCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface ChamberTarget {
     val id: String
@@ -83,10 +88,35 @@ sealed interface ChamberTarget {
     data class Remote(
         val profile: RemoteChamberProfile,
         val password: String?,
+        val credentialsLoading: Boolean = false,
     ) : ChamberTarget {
         override val id: String = profile.id
         override val displayTitle: String = profile.name
     }
+}
+
+private fun shortSessionDigest(value: String?): String {
+    if (value.isNullOrEmpty()) return "none"
+    return MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8))
+        .take(8)
+        .joinToString("") { "%02x".format(it) }
+}
+
+private fun normalizeAcceptTypes(rawTypes: Array<String>?): Array<String> {
+    val mimeMap = MimeTypeMap.getSingleton()
+    val resolved = rawTypes.orEmpty()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .mapNotNull { entry ->
+            when {
+                entry.contains('/') -> entry
+                entry.startsWith('.') -> mimeMap.getMimeTypeFromExtension(entry.removePrefix(".").lowercase())
+                else -> null
+            }
+        }
+        .distinct()
+    return if (resolved.isNotEmpty()) resolved.toTypedArray() else arrayOf("*/*")
 }
 
 @Composable
@@ -99,6 +129,7 @@ fun WebScreen(
     onPickPhoneFolder: () -> Unit,
     onRestartLocalEngine: () -> Unit,
     modifier: Modifier = Modifier,
+    onNotice: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val hostView = LocalView.current
@@ -138,6 +169,13 @@ fun WebScreen(
         }
     }
 
+    DisposableEffect(target.id) {
+        onDispose {
+            webViewPool.pauseInactive(null)
+        }
+    }
+
+    val isRemoteCredentialsLoading = (target as? ChamberTarget.Remote)?.credentialsLoading == true
     val resolvedEndpoint: Triple<String, String?, Boolean>? = when (target) {
         is ChamberTarget.Local -> when (val s = target.state) {
             is OpenChamberServerState.Running -> Triple(s.baseUrl, s.uiPassword, true)
@@ -151,19 +189,25 @@ fun WebScreen(
     }
     val endpointSessionKey: String? = when (target) {
         is ChamberTarget.Local -> when (val s = target.state) {
-            is OpenChamberServerState.Running -> "${s.baseUrl}|${s.prootPid}|${target.activeWorkspaceDir}|${s.uiPassword.hashCode()}"
+            is OpenChamberServerState.Running ->
+                "${s.baseUrl}|${s.prootPid}|${target.activeWorkspaceDir}|${shortSessionDigest(s.uiPassword)}"
             else -> null
         }
-        is ChamberTarget.Remote -> "${target.profile.baseUrl}|${target.profile.defaultDirectory}|${target.profile.username}|${target.password.hashCode()}"
+        is ChamberTarget.Remote -> if (target.credentialsLoading) {
+            null
+        } else {
+            "${target.profile.baseUrl}|${target.profile.defaultDirectory}|${target.profile.username}|${shortSessionDigest(target.password)}"
+        }
     }
 
-    var activeSlot by remember { mutableStateOf<PooledWebSlot?>(null) }
-    var isAuthenticating by remember { mutableStateOf(false) }
-    var pageReady by remember { mutableStateOf(false) }
-    var domMounted by remember { mutableStateOf(false) }
-    var errorState by remember { mutableStateOf<String?>(null) }
-    var menuExpanded by remember { mutableStateOf(false) }
-    var reloadNonce by remember { mutableStateOf(0) }
+    var activeSlot by remember(target.id) { mutableStateOf<PooledWebSlot?>(null) }
+    var isAuthenticating by remember(target.id) { mutableStateOf(false) }
+    var pageReady by remember(target.id) { mutableStateOf(false) }
+    var domMounted by remember(target.id) { mutableStateOf(false) }
+    var errorState by remember(target.id) { mutableStateOf<String?>(null) }
+    var menuExpanded by remember(target.id) { mutableStateOf(false) }
+    var reloadNonce by remember(target.id) { mutableStateOf(0) }
+    var lastHandledReloadNonce by remember(target.id) { mutableStateOf(0) }
 
     val desiredMobileUrl = resolvedEndpoint?.let { (base, _, _) ->
         val clean = base.trimEnd('/')
@@ -175,10 +219,15 @@ fun WebScreen(
         }
     }
 
-    LaunchedEffect(target.id, desiredMobileUrl, endpointSessionKey, reloadNonce) {
+    LaunchedEffect(target.id, desiredMobileUrl, endpointSessionKey, isRemoteCredentialsLoading, reloadNonce) {
         val endpoint = resolvedEndpoint ?: return@LaunchedEffect
-        val (baseUrl, password, allowInsecureHttp) = endpoint
         val url = desiredMobileUrl ?: return@LaunchedEffect
+        if (isRemoteCredentialsLoading) {
+            isAuthenticating = true
+            errorState = null
+            return@LaunchedEffect
+        }
+        val (baseUrl, password, allowInsecureHttp) = endpoint
         errorState = null
         isAuthenticating = true
 
@@ -189,18 +238,26 @@ fun WebScreen(
             onRequestFileChooser = { cb, params ->
                 pendingFileCallback?.onReceiveValue(null)
                 pendingFileCallback = cb
-                val accept = params.acceptTypes?.filter { it.isNotBlank() }?.toTypedArray()
-                    ?.takeIf { it.isNotEmpty() } ?: arrayOf("*/*")
-                if (params.mode == android.webkit.WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
-                    multiFilePicker.launch(accept)
-                } else {
-                    singleFilePicker.launch(accept)
+                val accept = normalizeAcceptTypes(params.acceptTypes)
+                try {
+                    if (params.mode == android.webkit.WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        multiFilePicker.launch(accept)
+                    } else {
+                        singleFilePicker.launch(accept)
+                    }
+                } catch (_: ActivityNotFoundException) {
+                    pendingFileCallback?.onReceiveValue(null)
+                    pendingFileCallback = null
+                    onNotice("No file picker app available on this device.")
                 }
             },
             onPageReadyChanged = { ready -> pageReady = ready },
             onLoadFailure = { err -> errorState = err },
             onOpenControlRoom = onNavigateHome,
+            onNotice = onNotice,
+            backgroundColor = colors.canvas.toArgb(),
         )
+        webViewPool.onResume(target.id)
         activeSlot = slot
         pageReady = slot.isPageReady
 
@@ -215,9 +272,11 @@ fun WebScreen(
 
         when (authOutcome) {
             WebAuthOutcome.Authenticated -> {
+                val explicitReload = reloadNonce != lastHandledReloadNonce
+                lastHandledReloadNonce = reloadNonce
                 val needsReload = slot.loadedUrl != url ||
                     slot.sessionFingerprint != endpointSessionKey ||
-                    reloadNonce > 0
+                    explicitReload
                 if (needsReload) {
                     pageReady = false
                     domMounted = false
@@ -244,19 +303,18 @@ fun WebScreen(
         val slot = activeSlot ?: return@LaunchedEffect
         if (!pageReady || domMounted || errorState != null) return@LaunchedEffect
         val wv = slot.webView
-        var mounted = false
+        val mounted = AtomicBoolean(false)
         for (attempt in 0 until 60) { // up to ~18s after onPageFinished
             wv.evaluateJavascript(
                 "(function(){var r=document.getElementById('root');if(r){return String(r.childElementCount);}return (document.body&&document.body.innerText&&document.body.innerText.trim().length>0)?'1':'-1';})()",
             ) { res ->
                 val count = res?.trim()?.trim('"')?.toIntOrNull() ?: 0
-                if (count > 0) {
-                    mounted = true
+                if (count > 0 && mounted.compareAndSet(false, true)) {
                     domMounted = true
                 }
             }
             delay(300L)
-            if (mounted || domMounted) return@LaunchedEffect
+            if (mounted.get() || domMounted) return@LaunchedEffect
         }
         val webVer = runCatching { WebViewCompat.getCurrentWebViewPackage(context)?.versionName }.getOrNull() ?: "unknown"
         val jsErr = wv.lastJsErrorSummary()

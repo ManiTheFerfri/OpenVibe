@@ -36,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -72,9 +73,11 @@ fun HomeScreen(
     onRepairRuntime: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    onLogsExpandedChanged: (Boolean) -> Unit = {},
 ) {
     val colors = OpenCodeTheme.colors
     var showLogs by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(showLogs) { onLogsExpandedChanged(showLogs) }
 
     Column(
         modifier = modifier

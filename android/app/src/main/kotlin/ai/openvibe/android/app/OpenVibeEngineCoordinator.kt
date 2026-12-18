@@ -333,8 +333,9 @@ class OpenVibeEngineCoordinator(
     }
 
     suspend fun deleteRemoteChamber(id: String) {
+        val originUrl = remoteChambers.value.firstOrNull { it.id == id }?.baseUrl
         webViewPool.evict(id)
-        WebSessionProfiles.deleteRemoteProfile(id)
+        WebSessionProfiles.deleteRemoteProfile(id, originUrl)
         remoteChamberStore.deleteChamber(id)
         if (prefsRepo.current().activeChamberTargetId == id) {
             prefsRepo.setActiveChamberTargetId(RemoteChamberStore.LOCAL_CHAMBER_ID)

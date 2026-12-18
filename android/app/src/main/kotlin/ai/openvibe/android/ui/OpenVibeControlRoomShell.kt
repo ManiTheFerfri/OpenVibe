@@ -7,7 +7,6 @@ import ai.opencode.core.ui.OpenCodeTheme
 import ai.openvibe.android.app.OpenVibeEngineCoordinator
 import ai.openvibe.android.core.chambers.RemoteChamberStore
 import ai.openvibe.android.core.preferences.OpenVibePreferences
-import android.content.ActivityNotFoundException
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,22 +26,42 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+private sealed interface PasswordLoadState {
+    data object Loading : PasswordLoadState
+    data class Ready(val targetId: String, val password: String?) : PasswordLoadState
+}
 
 sealed interface ControlRoomRoute {
     data object Home : ControlRoomRoute
     data class Web(val targetId: String) : ControlRoomRoute
     data object Settings : ControlRoomRoute
+}
+
+private fun ControlRoomRoute.toSaveableKey(): String = when (this) {
+    ControlRoomRoute.Home -> "home"
+    ControlRoomRoute.Settings -> "settings"
+    is ControlRoomRoute.Web -> "web:$targetId"
+}
+
+private fun controlRoomRouteFromKey(key: String): ControlRoomRoute = when {
+    key == "home" -> ControlRoomRoute.Home
+    key == "settings" -> ControlRoomRoute.Settings
+    key.startsWith("web:") && key.length > 4 -> ControlRoomRoute.Web(key.removePrefix("web:"))
+    else -> ControlRoomRoute.Home
 }
 
 @Composable
@@ -59,7 +78,11 @@ fun OpenVibeControlRoomShell(
 
     val bootstrapState by coordinator.bootstrapState.collectAsState()
     val serverState by coordinator.serverState.collectAsState()
-    val prefs by coordinator.preferences.collectAsState(initial = OpenVibePreferences())
+    val prefsOrNull by remember(coordinator) {
+        coordinator.preferences.map<OpenVibePreferences, OpenVibePreferences?> { it }
+    }.collectAsState(initial = null)
+    val prefsLoaded = prefsOrNull != null
+    val prefs = prefsOrNull ?: OpenVibePreferences()
     val hasAllFilesAccess by coordinator.hasAllFilesAccess.collectAsState()
     val activeWorkspace by coordinator.activeWorkspace.collectAsState()
     val recentWorkspaces by coordinator.recentWorkspaces.collectAsState()
@@ -69,9 +92,14 @@ fun OpenVibeControlRoomShell(
     val pendingCredentialGrants by coordinator.pendingCredentialGrants.collectAsState()
     val noticeBanner by coordinator.lastNotice.collectAsState()
 
-    var route by remember { mutableStateOf<ControlRoomRoute>(ControlRoomRoute.Home) }
+    var routeKey by rememberSaveable { mutableStateOf(ControlRoomRoute.Home.toSaveableKey()) }
+    val route = remember(routeKey) { controlRoomRouteFromKey(routeKey) }
+    val currentRoute by rememberUpdatedState(route)
+    val navigate: (ControlRoomRoute) -> Unit = { next -> routeKey = next.toSaveableKey() }
+
     var userDismissedAutoOpen by rememberSaveable { mutableStateOf(false) }
     var logRefreshTick by remember { mutableStateOf(0) }
+    var logsExpanded by remember { mutableStateOf(false) }
     var localNotice by remember { mutableStateOf<String?>(null) }
 
     val pickFolderLauncher = rememberLauncherForActivityResult(
@@ -82,26 +110,43 @@ fun OpenVibeControlRoomShell(
                 coordinator.selectPhoneFolderTreeUri(uri)
                     .onSuccess {
                         userDismissedAutoOpen = false
-                        route = ControlRoomRoute.Web(RemoteChamberStore.LOCAL_CHAMBER_ID)
+                        navigate(ControlRoomRoute.Web(RemoteChamberStore.LOCAL_CHAMBER_ID))
                     }
                     .onFailure { err ->
-                        localNotice = err.message ?: "Unable to select folder"
+                        localNotice = err.message?.ifBlank { null } ?: "Unable to select folder"
                     }
             }
         }
     }
 
-    // Re-check All Files Access whenever returning from Android System Settings.
+    // Re-check All Files Access and manage WebView lifecycle timers on pause/resume.
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                scope.launch {
-                    coordinator.refreshStorageAccessAndReconcile()
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    coordinator.webViewPool.onPause()
                 }
+                Lifecycle.Event.ON_RESUME -> {
+                    val activeWebId = (currentRoute as? ControlRoomRoute.Web)?.targetId
+                    coordinator.webViewPool.onResume(activeWebId)
+                    scope.launch {
+                        coordinator.refreshStorageAccessAndReconcile()
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(route, logsExpanded) {
+        if (route == ControlRoomRoute.Home && logsExpanded) {
+            while (true) {
+                delay(1_000L)
+                logRefreshTick++
+            }
+        }
     }
 
     LaunchedEffect(autoStartEngine) {
@@ -112,35 +157,40 @@ fun OpenVibeControlRoomShell(
         }
     }
 
-    // Direct auto-open into OpenChamber WebView once local engine is healthy AND requested phone storage is accessible.
+    // Direct auto-open into OpenChamber WebView once prefs are loaded AND local engine is healthy.
     LaunchedEffect(
+        prefsLoaded,
         serverState,
         prefs.autoOpenOpenChamber,
         prefs.activeChamberTargetId,
         remoteChambers,
         activeWorkspace.missingAllFilesPermission,
     ) {
-        if (!userDismissedAutoOpen && prefs.autoOpenOpenChamber && route == ControlRoomRoute.Home) {
+        if (prefsLoaded && !userDismissedAutoOpen && prefs.autoOpenOpenChamber && route == ControlRoomRoute.Home) {
             val selectedTarget = prefs.activeChamberTargetId
             if (selectedTarget != RemoteChamberStore.LOCAL_CHAMBER_ID &&
                 remoteChambers.any { it.id == selectedTarget }
             ) {
-                route = ControlRoomRoute.Web(selectedTarget)
+                navigate(ControlRoomRoute.Web(selectedTarget))
             } else if (
                 serverState is ai.openvibe.android.engine.runtime.OpenChamberServerState.Running &&
                 !activeWorkspace.missingAllFilesPermission
             ) {
-                route = ControlRoomRoute.Web(RemoteChamberStore.LOCAL_CHAMBER_ID)
+                navigate(ControlRoomRoute.Web(RemoteChamberStore.LOCAL_CHAMBER_ID))
             }
         }
     }
 
     val launchAllFilesSettings: () -> Unit = {
-        try {
+        val primary = runCatching {
             context.startActivity(coordinator.storageManager.buildAllFilesAccessIntent(context.packageName))
-        } catch (_: ActivityNotFoundException) {
-            runCatching {
+        }
+        if (primary.isFailure) {
+            val fallback = runCatching {
                 context.startActivity(coordinator.storageManager.buildAllFilesAccessFallbackIntent())
+            }
+            if (fallback.isFailure) {
+                localNotice = "Unable to open Android All Files Access settings on this device."
             }
         }
     }
@@ -184,20 +234,22 @@ fun OpenVibeControlRoomShell(
                             coordinator.selectWorkspacePath(path)
                                 .onSuccess {
                                     userDismissedAutoOpen = false
-                                    route = ControlRoomRoute.Web(RemoteChamberStore.LOCAL_CHAMBER_ID)
+                                    navigate(ControlRoomRoute.Web(RemoteChamberStore.LOCAL_CHAMBER_ID))
                                 }
-                                .onFailure { err -> localNotice = err.message }
+                                .onFailure { err ->
+                                    localNotice = err.message?.ifBlank { null } ?: "Unable to select workspace"
+                                }
                         }
                     },
                     onOpenLocalChamber = {
                         userDismissedAutoOpen = false
                         scope.launch { coordinator.selectTarget(RemoteChamberStore.LOCAL_CHAMBER_ID) }
-                        route = ControlRoomRoute.Web(RemoteChamberStore.LOCAL_CHAMBER_ID)
+                        navigate(ControlRoomRoute.Web(RemoteChamberStore.LOCAL_CHAMBER_ID))
                     },
                     onOpenRemoteChamber = { chamber ->
                         userDismissedAutoOpen = false
                         scope.launch { coordinator.selectTarget(chamber.id) }
-                        route = ControlRoomRoute.Web(chamber.id)
+                        navigate(ControlRoomRoute.Web(chamber.id))
                     },
                     onRestartEngine = {
                         scope.launch {
@@ -218,7 +270,11 @@ fun OpenVibeControlRoomShell(
                             logRefreshTick++
                         }
                     },
-                    onOpenSettings = { route = ControlRoomRoute.Settings },
+                    onOpenSettings = { navigate(ControlRoomRoute.Settings) },
+                    onLogsExpandedChanged = { expanded ->
+                        logsExpanded = expanded
+                        if (expanded) logRefreshTick++
+                    },
                 )
             }
 
@@ -235,10 +291,23 @@ fun OpenVibeControlRoomShell(
                         activeWorkspaceDir = activeWorkspace.guestWorkDir,
                     )
                 } else if (remoteProfile != null) {
-                    val password by produceState<String?>(initialValue = null, key1 = remoteProfile.id) {
-                        value = coordinator.remoteChamberStore.getPassword(remoteProfile.id)
+                    // Keyed sealed state prevents cross-chamber password leakage when switching between
+                    // Remote A and Remote B before the async Vault read finishes (SEC-01).
+                    val passwordState by produceState<PasswordLoadState>(
+                        initialValue = PasswordLoadState.Loading,
+                        key1 = remoteProfile.id,
+                    ) {
+                        value = PasswordLoadState.Loading
+                        val loaded = coordinator.remoteChamberStore.getPassword(remoteProfile.id)
+                        value = PasswordLoadState.Ready(targetId = remoteProfile.id, password = loaded)
                     }
-                    ChamberTarget.Remote(profile = remoteProfile, password = password)
+                    val matchingReady = (passwordState as? PasswordLoadState.Ready)
+                        ?.takeIf { it.targetId == remoteProfile.id }
+                    ChamberTarget.Remote(
+                        profile = remoteProfile,
+                        password = matchingReady?.password,
+                        credentialsLoading = matchingReady == null,
+                    )
                 } else {
                     null
                 }
@@ -250,20 +319,21 @@ fun OpenVibeControlRoomShell(
                         keepScreenAwake = prefs.keepScreenAwake,
                         onNavigateHome = {
                             userDismissedAutoOpen = true
-                            route = ControlRoomRoute.Home
+                            navigate(ControlRoomRoute.Home)
                         },
                         onNavigateSettings = {
                             userDismissedAutoOpen = true
-                            route = ControlRoomRoute.Settings
+                            navigate(ControlRoomRoute.Settings)
                         },
                         onPickPhoneFolder = triggerFolderPicker,
                         onRestartLocalEngine = {
                             scope.launch { coordinator.restartLocalEngine() }
                         },
+                        onNotice = { msg -> localNotice = msg },
                     )
                 } else {
                     LaunchedEffect(activeRoute.targetId) {
-                        route = ControlRoomRoute.Home
+                        navigate(ControlRoomRoute.Home)
                     }
                 }
             }
@@ -274,7 +344,7 @@ fun OpenVibeControlRoomShell(
                     remoteChambers = remoteChambers,
                     savedGitCredentials = credentialCatalog.gitCredentials,
                     apiKeyPresence = apiKeyPresence,
-                    onBack = { route = ControlRoomRoute.Home },
+                    onBack = { navigate(ControlRoomRoute.Home) },
                     onSetAutoOpen = { v -> scope.launch { coordinator.prefsRepo.setAutoOpenOpenChamber(v) } },
                     onSetKeepScreenAwake = { v -> scope.launch { coordinator.prefsRepo.setKeepScreenAwake(v) } },
                     onSetSeccompCompat = { v ->
@@ -321,10 +391,10 @@ fun OpenVibeControlRoomShell(
                     onConnectRemoteChamber = { chamber ->
                         userDismissedAutoOpen = false
                         scope.launch { coordinator.selectTarget(chamber.id) }
-                        route = ControlRoomRoute.Web(chamber.id)
+                        navigate(ControlRoomRoute.Web(chamber.id))
                     },
                     onRepairRuntime = {
-                        route = ControlRoomRoute.Home
+                        navigate(ControlRoomRoute.Home)
                         scope.launch { coordinator.repairRuntimeRootfs() }
                     },
                 )
