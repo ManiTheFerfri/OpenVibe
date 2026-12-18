@@ -503,8 +503,7 @@ fun HomeScreen(
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             recentWorkspaces.take(6).forEach { item ->
-                                val isCurrent = item.path == activeWorkspace.guestWorkDir ||
-                                    item.path == activeWorkspace.requestedPath
+                                val isCurrent = item.path == activeWorkspace.guestWorkDir
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()

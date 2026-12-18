@@ -56,10 +56,10 @@
 - [x] `strings.xml` + `values-fa/strings.xml`: Localize all hardcoded UI copy across `HomeScreen`, `WebScreen`, `SettingsScreen`, `OpenVibeControlRoomShell` with proper RTL/bidi isolation (`LtrCodeSubtree` only on technical substrings).
 - [x] `OpenVibeControlRoomShell.kt`: `AnimatedContent` route transitions honoring reduced motion (`ValueAnimator.areAnimatorsEnabled()`).
 
-### Batch 6 — Deep Verification (Boxd Cloud VM + Local Live Android Emulator) (DONE: `[ ]`)
-- [ ] Sync repo changes to `openvibe-nightly`, run full unit test suite across `:core`, `:workspace`, `:engine`, `:resilience`, `:recovery`, `:updater`, `:server`, `:app`, `:verifyNoDeclaredStubs`, `:app:lintEmulatorDevDebug`, `:app:lintArm64Release`, `:app:assembleArm64Release`, `:app:assembleEmulatorDevDebug`, `:app:assembleEmulatorDevDebugAndroidTest`, `:app:verify16KbElfAlignment`.
-- [ ] Run live instrumentation tests (`OpenVibeM01LaunchTest`, `M17AdaptiveUiAndRtlInstrumentedTest`, `M22RealAgentLoopInstrumentedTest`, `M24OpenChamberIntegrationInstrumentedTest`) + new security/UI regression tests on KVM emulator (on `openvibe-nightly` if KVM works cleanly, or local API 35 AVD).
-- [ ] Verify 0 crashes in `logcat`, 0 lint errors, clean R8 mapping/keep rules, and check real APK sizes.
+### Batch 6 — Deep Verification (Boxd Cloud VM + Local Live Android Emulator) (DONE: `[x]`)
+- [x] Sync repo changes to `openvibe-nightly`, run full unit test suite across `:core`, `:workspace`, `:engine`, `:resilience`, `:recovery`, `:updater`, `:server`, `:app`, `:verifyNoDeclaredStubs`, `:app:lintEmulatorDevDebug`, `:app:lintArm64Release`, `:app:assembleArm64Release`, `:app:assembleEmulatorDevDebug`, `:app:assembleEmulatorDevDebugAndroidTest`, `:app:verify16KbElfAlignment`.
+- [x] Run live instrumentation tests (`OpenVibeM01LaunchTest`, `M17AdaptiveUiAndRtlInstrumentedTest`, `M22RealAgentLoopInstrumentedTest`, `M24OpenChamberIntegrationInstrumentedTest`) + new security/UI regression tests on KVM emulator (on `openvibe-nightly` if KVM works cleanly, or local API 35 AVD).
+- [x] Verify 0 crashes in `logcat`, 0 lint errors, clean R8 mapping/keep rules, and check real APK sizes.
 
 ### Batch 7 — Final Polish, Second-Pass Audit, Documentation & Cleanup (DONE: `[ ]`)
 - [ ] Run a focused second-pass audit on all our diffs (`git diff 200b84e..HEAD`) checking for any regression or missed edge case.
