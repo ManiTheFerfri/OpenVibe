@@ -40,7 +40,13 @@ class EngineBootstrapController(
         }
 
         _state.value = BootstrapUiState.Verifying("Verifying kernel & guest runtimes...")
-        val selfTestResult = selfTester.verifyKernelAndGuestRuntimes(extractor.rootfsDir, manifest.opencodeBundledVersion)
+        val selfTestResult = selfTester.verifyKernelAndGuestRuntimes(
+            rootfsDir = extractor.rootfsDir,
+            expectedOpencodeVersion = manifest.opencodeBundledVersion,
+            onStageProgress = { stageLabel ->
+                _state.value = BootstrapUiState.Verifying(stageLabel)
+            },
+        )
         val selfTest = selfTestResult.getOrElse { error ->
             val failure = (error as? BootstrapFailureException)
                 ?: BootstrapFailureException(

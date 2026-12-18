@@ -4,6 +4,7 @@ import ai.openvibe.android.core.preferences.OpenVibePreferencesRepository
 import android.content.Context
 import android.os.Build
 import android.system.Os
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -40,6 +41,7 @@ class ProotSeccompSelfTester(
         expectedOpencodeVersion: String = BUNDLED_OPENCODE_VERSION,
         stageATimeoutMs: Long = STAGE_A_TIMEOUT_MS,
         stageBTimeoutMs: Long = STAGE_B_TIMEOUT_MS,
+        onStageProgress: (String) -> Unit = {},
     ): Result<KernelSelfTestReport> = withContext(Dispatchers.IO) {
         runCatching {
             val kernelRelease = kernelReleaseProvider()
@@ -85,11 +87,14 @@ class ProotSeccompSelfTester(
 
             suspend fun runStageProbeWithSeccompFallback(
                 stageName: String,
+                progressLabel: String,
                 guestCmd: List<String>,
                 timeoutMs: Long,
                 validator: (ProotCommandResult) -> Boolean = { it.exitCode == 0 },
                 failureDetail: (ProotCommandResult) -> String,
             ): ProotCommandResult {
+                onStageProgress(progressLabel)
+                runCatching { Log.i("OpenVibeBootstrap", "Running $stageName (seccompCompat=$seccompCompat, kernel=$kernelRelease)") }
                 val first = runInProot(
                     prootBin = prootBin,
                     loaderBin = loaderBin,
@@ -105,6 +110,8 @@ class ProotSeccompSelfTester(
                 val isSigsys = first.exitCode == 159 || first.output.contains("SIGSYS", ignoreCase = true)
                 if (!seccompCompat && isSigsys) {
                     seccompCompat = true
+                    onStageProgress("$progressLabel (seccomp compat fallback)")
+                    runCatching { Log.w("OpenVibeBootstrap", "$stageName hit SIGSYS; retrying with PROOT_NO_SECCOMP=1") }
                     preferencesRepository.setSeccompState(
                         disableSeccompCompat = true,
                         buildFingerprint = fingerprint,
@@ -134,6 +141,7 @@ class ProotSeccompSelfTester(
 
             runStageProbeWithSeccompFallback(
                 stageName = "Stage A PRoot /bin/true",
+                progressLabel = "Verifying PRoot (/bin/true)...",
                 guestCmd = listOf("/bin/true"),
                 timeoutMs = stageATimeoutMs,
                 failureDetail = { "exit=${it.exitCode}, timedOut=${it.timedOut}: ${it.output}" },
@@ -141,6 +149,7 @@ class ProotSeccompSelfTester(
 
             val opencodeProbe = runStageProbeWithSeccompFallback(
                 stageName = "Stage B opencode --version probe",
+                progressLabel = "Verifying OpenCode $expectedOpencodeVersion runtime...",
                 guestCmd = listOf("/opt/opencode/bin/opencode", "--version"),
                 timeoutMs = stageBTimeoutMs,
                 validator = { it.exitCode == 0 && it.output.contains(expectedOpencodeVersion) },
@@ -149,6 +158,7 @@ class ProotSeccompSelfTester(
 
             runStageProbeWithSeccompFallback(
                 stageName = "Stage B node self-test",
+                progressLabel = "Verifying Node.js runtime...",
                 guestCmd = listOf("/usr/local/bin/node", "-e", "if(1+1!==2)process.exit(1)"),
                 timeoutMs = stageBTimeoutMs,
                 failureDetail = { "exit=${it.exitCode}, timedOut=${it.timedOut}: ${it.output}" },

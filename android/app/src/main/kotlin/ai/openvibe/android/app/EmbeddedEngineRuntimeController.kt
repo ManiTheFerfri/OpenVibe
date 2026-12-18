@@ -13,6 +13,7 @@ import ai.openvibe.android.credentials.CredentialGrantApprovalRequest
 import ai.openvibe.android.credentials.HostCredentialHelperServer
 import ai.openvibe.android.credentials.SshAgentBridgeServer
 import ai.openvibe.android.engine.bootstrap.AssetRootfsVerifyAndExtractor
+import ai.openvibe.android.engine.bootstrap.BootstrapFailureException
 import ai.openvibe.android.engine.bootstrap.BootstrapFailureReason
 import ai.openvibe.android.engine.bootstrap.BootstrapUiState
 import ai.openvibe.android.engine.bootstrap.EngineBootstrapController
@@ -49,6 +50,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,6 +68,8 @@ import kotlinx.coroutines.withContext
  */
 class EmbeddedEngineRuntimeController(
     private val context: Context,
+    private val engineRepoOverride: EngineLifecycleRepository? = null,
+    private val bootstrapControllerOverride: EngineBootstrapController? = null,
 ) {
     private val appFilesRoot = File(context.filesDir, "openvibe")
     private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -77,7 +81,8 @@ class EmbeddedEngineRuntimeController(
     private val clock by lazy { dependency(MonotonicClock) }
     private val workspaceLocks by lazy { dependency(WorkspaceLockCoordinator) }
     private val engineRepo by lazy {
-        EngineControlBridge.lifecycleRepository
+        engineRepoOverride
+            ?: EngineControlBridge.lifecycleRepository
             ?: dependency(EngineLifecycleRepository).also { EngineControlBridge.lifecycleRepository = it }
     }
     private val networkCoordinator by lazy { dependency(NetworkResilienceCoordinator) }
@@ -88,7 +93,7 @@ class EmbeddedEngineRuntimeController(
 
     private val extractor by lazy { AssetRootfsVerifyAndExtractor(context = context, filesDir = appFilesRoot) }
     private val selfTester by lazy { ProotSeccompSelfTester(context = context, preferencesRepository = prefsRepo, filesDir = appFilesRoot) }
-    private val bootstrapController by lazy { EngineBootstrapController(extractor, selfTester) }
+    private val bootstrapController by lazy { bootstrapControllerOverride ?: EngineBootstrapController(extractor, selfTester) }
 
     private val _activeInterceptor = MutableStateFlow<HostResilienceInterceptor?>(null)
     val activeInterceptor: StateFlow<HostResilienceInterceptor?> = _activeInterceptor.asStateFlow()
@@ -119,31 +124,56 @@ class EmbeddedEngineRuntimeController(
     private suspend fun runBootstrapInternal(retryMode: Boolean): Result<BootstrapUiState.Ready> = withContext(Dispatchers.IO) {
         val observerJob: Job = controllerScope.launch {
             bootstrapController.state.collect { state ->
-                when (state) {
-                    BootstrapUiState.Idle -> Unit
-                    is BootstrapUiState.Verifying -> engineRepo.transitionState(EngineRuntimeState.VERIFYING_ROOTFS) {
-                        it.copy(actionLine = state.message)
-                    }
-                    is BootstrapUiState.Extracting -> engineRepo.transitionState(EngineRuntimeState.EXTRACTING_ROOTFS) {
-                        it.copy(actionLine = "Extracting runtime (${state.progress.extractedEntries} entries)...")
-                    }
-                    is BootstrapUiState.Failed -> engineRepo.transitionState(EngineRuntimeState.BOOTSTRAP_FAILED) {
-                        it.copy(bootstrapFailureReason = state.reason, actionLine = state.message)
-                    }
-                    is BootstrapUiState.Ready -> {
-                        if (activeDaemonHandle == null && engineRepo.snapshot.value.runtimeState != EngineRuntimeState.READY_IDLE) {
-                            engineRepo.transitionState(EngineRuntimeState.READY_IDLE) {
-                                it.copy(bootstrapFailureReason = null, actionLine = "Ready — select a project folder")
-                            }
-                        }
+                syncEngineRepoFromBootstrapState(state)
+            }
+        }
+        val result = try {
+            if (retryMode) bootstrapController.retryBootstrap() else bootstrapController.ensureReady()
+        } finally {
+            // Drain/stop the live progress observer BEFORE syncing the terminal state so
+            // it can never lag behind or overwrite READY_IDLE / BOOTSTRAP_FAILED.
+            observerJob.cancelAndJoin()
+        }
+        result.fold(
+            onSuccess = { ready -> syncEngineRepoFromBootstrapState(ready) },
+            onFailure = { error ->
+                val failure = (error as? BootstrapFailureException)
+                    ?: BootstrapFailureException(
+                        BootstrapFailureReason.PROOT_SELF_TEST_FAILED,
+                        error.message ?: "Embedded engine bootstrap failed",
+                        cause = error,
+                    )
+                syncEngineRepoFromBootstrapState(
+                    BootstrapUiState.Failed(
+                        reason = failure.reason,
+                        message = failure.message ?: failure.reason.name,
+                        missingBytes = failure.missingBytes,
+                    ),
+                )
+            },
+        )
+        result
+    }
+
+    private suspend fun syncEngineRepoFromBootstrapState(state: BootstrapUiState) {
+        when (state) {
+            BootstrapUiState.Idle -> Unit
+            is BootstrapUiState.Verifying -> engineRepo.transitionState(EngineRuntimeState.VERIFYING_ROOTFS) {
+                it.copy(actionLine = state.message)
+            }
+            is BootstrapUiState.Extracting -> engineRepo.transitionState(EngineRuntimeState.EXTRACTING_ROOTFS) {
+                it.copy(actionLine = "Extracting runtime (${state.progress.extractedEntries} entries)...")
+            }
+            is BootstrapUiState.Failed -> engineRepo.transitionState(EngineRuntimeState.BOOTSTRAP_FAILED) {
+                it.copy(bootstrapFailureReason = state.reason, actionLine = state.message)
+            }
+            is BootstrapUiState.Ready -> {
+                if (activeDaemonHandle == null && engineRepo.snapshot.value.runtimeState != EngineRuntimeState.READY_IDLE) {
+                    engineRepo.transitionState(EngineRuntimeState.READY_IDLE) {
+                        it.copy(bootstrapFailureReason = null, actionLine = "Ready — select a project folder")
                     }
                 }
             }
-        }
-        try {
-            if (retryMode) bootstrapController.retryBootstrap() else bootstrapController.ensureReady()
-        } finally {
-            observerJob.cancel()
         }
     }
 
