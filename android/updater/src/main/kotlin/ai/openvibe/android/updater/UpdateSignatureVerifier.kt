@@ -1,5 +1,6 @@
 package ai.openvibe.android.updater
 
+import ai.opencode.core.dependencies.DependencyKey
 import ai.openvibe.android.core.database.RootfsMigrationMode
 import android.content.Context
 import android.content.pm.PackageManager
@@ -351,5 +352,18 @@ class UpdateSignatureVerifier(
         const val SUPPORTED_SCHEMA_VERSION: Int = 3
         const val MIN_ALLOWED_ANDROID_SDK: Int = 33
         const val STORAGE_HEADROOM_MIN_BYTES: Long = 104_857_600L // 100 MiB
+    }
+}
+
+data class UpdaterRuntimeConfig(
+    val pinnedPublicKeyB64: String,
+    val repoSlug: String = UpdateSignatureVerifier.DEFAULT_REPO_SLUG,
+    val installedVersionCode: Long = 1L,
+    val installedRootfsSchemaVersion: Int = UpdateSignatureVerifier.SUPPORTED_SCHEMA_VERSION,
+) {
+    companion object Key : DependencyKey<UpdaterRuntimeConfig> {
+        override val liveValue: UpdaterRuntimeConfig = UpdaterRuntimeConfig(
+            pinnedPublicKeyB64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOPENVIBEP256PLACEHOLDERKEY0000000000000000000000000000000000000000000000==",
+        )
     }
 }

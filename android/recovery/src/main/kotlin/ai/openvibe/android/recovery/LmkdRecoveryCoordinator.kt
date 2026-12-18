@@ -1,5 +1,8 @@
 package ai.openvibe.android.recovery
 
+import ai.opencode.core.dependencies.AppContext
+import ai.opencode.core.dependencies.DependencyKey
+import ai.opencode.core.dependencies.dependency
 import ai.openvibe.android.core.concurrency.LockLevel
 import ai.openvibe.android.core.concurrency.LockOrderTracker
 import ai.openvibe.android.core.database.AgentTurnLedgerDao
@@ -7,7 +10,9 @@ import ai.openvibe.android.core.database.AgentTurnLedgerEntity
 import ai.openvibe.android.core.database.CrashForensicsDao
 import ai.openvibe.android.core.database.CrashForensicsEntity
 import ai.openvibe.android.core.database.CrashRecoveryOutcome
+import ai.openvibe.android.core.database.OpenVibeCoreDatabase
 import ai.openvibe.android.core.database.TurnLifecycleStatus
+import ai.openvibe.android.core.preferences.OpenVibePreferencesRepository
 import ai.openvibe.android.core.time.MonotonicClock
 import ai.openvibe.android.core.time.SystemMonotonicClock
 import ai.opencode.server.OpenCodeServer
@@ -312,6 +317,10 @@ class LmkdRecoveryCoordinator(
     suspend fun confirmFileReviewAndResume(projectUuid: String): LmkdRecoverySnapshot =
         resumePendingGateInternal(projectUuid, LmkdRecoveryState.NEEDS_USER_FILE_REVIEW)
 
+    /** User manually requested recovery after a Force-Stop or 3-crash loop halt. */
+    suspend fun manualResumeHaltedRecovery(projectUuid: String): LmkdRecoverySnapshot =
+        resumePendingGateInternal(projectUuid, LmkdRecoveryState.AWAITING_MANUAL_USER_RESUME_OR_HALTED_LOOP)
+
     /** User discards recovery and releases the workspace lock. */
     suspend fun dismissRecoveryAndUnlock(projectUuid: String): LmkdRecoverySnapshot = LockOrderTracker.withOrderedLock(
         LockLevel.LEVEL_0_LIFECYCLE_ORCHESTRATION_GATE,
@@ -587,7 +596,25 @@ class LmkdRecoveryCoordinator(
         )
     }
 
-    companion object {
+    companion object Key : DependencyKey<LmkdRecoveryCoordinator> {
+        override val liveValue: LmkdRecoveryCoordinator by lazy {
+            val ctx = dependency(AppContext)
+            val appFilesRoot = File(ctx.filesDir, "openvibe")
+            val db = dependency(OpenVibeCoreDatabase)
+            val prefs = dependency(OpenVibePreferencesRepository)
+            val clock = dependency(MonotonicClock)
+            LmkdRecoveryCoordinator(
+                filesDir = appFilesRoot,
+                forensicsCollector = LmkdForensicsCollector(ctx, prefs, clock),
+                snapshotStore = ContextSnapshotStore(appFilesRoot),
+                workspaceAuditor = CrashWorkspaceAuditor(appFilesRoot),
+                sqliteInspector = OpenCodeSqliteSessionInspector(clock),
+                turnLedgerDao = db.agentTurnLedgerDao(),
+                crashForensicsDao = db.crashForensicsDao(),
+                clock = clock,
+            )
+        }
+
         const val MAX_AUTO_RECOVERY_ATTEMPTS_PER_CAUSE = 3
 
         /** Steps down memory ceiling by 20% per retry attempt (`0.8 -> 0.6 -> 0.4`, Section 5.4). */

@@ -46,6 +46,9 @@ import ai.openvibe.android.feature.media.preview.LocalWebPreviewSheet
 import ai.openvibe.android.feature.media.terminal.AnsiVt100RingBufferParser
 import ai.openvibe.android.feature.media.terminal.EmbeddedTerminalSheet
 import ai.openvibe.android.feature.media.terminal.VirtualizedTerminalCanvas
+import ai.openvibe.android.feature.system.banners.LmkdCrashRecoveryBanner
+import ai.openvibe.android.feature.system.banners.NetworkBackoffAndFreezeBanner
+import ai.openvibe.android.feature.system.banners.NonBlockingThermalWarningBanner
 import ai.openvibe.android.feature.transcript.diff.SideBySideAndUnifiedDiffViewer
 import ai.openvibe.android.feature.transcript.openvibe.LiveReasoningStreamingCard
 import ai.openvibe.android.feature.transcript.openvibe.SessionTimelineEntry
@@ -55,10 +58,18 @@ import ai.openvibe.android.feature.transcript.openvibe.ToolExecutionUiModel
 import ai.openvibe.android.network.proxy.DuplicateToolHoldRequest
 import ai.openvibe.android.network.proxy.HostResilienceInterceptor
 import ai.openvibe.android.network.proxy.LiveReasoningPreviewRepository
+import ai.openvibe.android.network.proxy.NetworkResilienceCoordinator
+import ai.openvibe.android.network.proxy.NetworkTurnResilienceState
+import ai.openvibe.android.recovery.LmkdRecoveryCoordinator
+import ai.openvibe.android.recovery.LmkdRecoveryState
 import ai.openvibe.android.resilience.preview.PreviewLoopbackProxy
+import ai.openvibe.android.thermal.ThermalDeviceState
+import ai.openvibe.android.thermal.ThermalMonitorRepository
 import ai.openvibe.android.ui.state.EngineBadgeUiState
+import ai.openvibe.android.ui.state.NetworkResilienceUiState
 import ai.openvibe.android.ui.state.OpenVibeWorkspaceUiState
 import ai.openvibe.android.ui.state.ProjectSummaryUiModel
+import ai.openvibe.android.ui.state.ThermalWarningUiState
 import ai.openvibe.android.ui.state.TopBannerUiModel
 import ai.openvibe.android.ui.state.UiHarnessConstants
 import ai.openvibe.android.ui.state.WorkspaceLockUiModel
@@ -145,6 +156,12 @@ fun EmbeddedWorkspaceShell(
     val lockState by workspaceLocks.lockState.collectAsState()
     val liveReasoningRepo = remember { dependency(LiveReasoningPreviewRepository) }
     val liveReasoningSnapshot by liveReasoningRepo.preview.collectAsState()
+    val thermalMonitor = remember { dependency(ThermalMonitorRepository) }
+    val thermalSnapshot by thermalMonitor.uiSnapshot.collectAsState()
+    val networkCoordinator = remember { dependency(NetworkResilienceCoordinator) }
+    val networkSnapshot by networkCoordinator.uiState.collectAsState()
+    val lmkdCoordinator = remember { dependency(LmkdRecoveryCoordinator) }
+    val lmkdSnapshot by lmkdCoordinator.snapshot.collectAsState()
     val monotonicClock = remember { dependency(MonotonicClock) }
     val permissionCoordinator = remember(monotonicClock) {
         PermissionDecisionCoordinator(
@@ -277,8 +294,134 @@ fun EmbeddedWorkspaceShell(
             visibleTopBanners = banners.take(2).toImmutableList(),
             collapsedBannerCount = (banners.size - 2).coerceAtLeast(0),
         )
-        AdaptiveWorkspaceScaffold(
-            workspaceUiState = workspaceUiState,
+        val networkBannerUi: NetworkResilienceUiState = when (networkSnapshot.state) {
+            NetworkTurnResilienceState.WAITING_BACKOFF_TIMER -> {
+                val secs = ((networkSnapshot.nextRetryElapsedMs - monotonicClock.elapsedRealtime()) / 1_000L)
+                    .coerceAtLeast(0L).toInt()
+                NetworkResilienceUiState.RetryingCountdown(
+                    attempt = networkSnapshot.retryAttempt,
+                    maxAttempts = networkSnapshot.maxRetryAttempts,
+                    secondsRemaining = secs,
+                    faultReason = networkSnapshot.lastErrorSummary ?: "Transient network interruption",
+                    isCaptivePortal = networkSnapshot.isCaptivePortal,
+                )
+            }
+            NetworkTurnResilienceState.FROZEN_CONNECTION_LOST -> NetworkResilienceUiState.FrozenConnectionLost(
+                frozenSinceEpochMs = networkSnapshot.frozenSinceEpochMs ?: monotonicClock.currentTimeMillis(),
+                snapshotBytes = networkSnapshot.frozenSnapshotBytes,
+                retryNotBeforeEpochMs = networkSnapshot.retryNotBeforeEpochMs,
+                lastErrorSummary = networkSnapshot.lastErrorSummary ?: "Connection lost — encrypted turn frozen",
+            )
+            else -> NetworkResilienceUiState.Hidden
+        }
+        val thermalBannerUi: ThermalWarningUiState = if (!thermalSnapshot.isBannerVisible || thermalSnapshot.isSnoozed) {
+            ThermalWarningUiState.Hidden
+        } else {
+            val tempTenths = thermalSnapshot.batteryTempTenthsC ?: 430
+            when (thermalSnapshot.state) {
+                ThermalDeviceState.ELEVATED_WARM_WARNING -> ThermalWarningUiState.ElevatedAdvisory(
+                    celsiusTenths = tempTenths,
+                    isPluggedIn = thermalSnapshot.plugged != 0,
+                )
+                ThermalDeviceState.CRITICAL_DANGEROUS_HEAT -> ThermalWarningUiState.CriticalOverheatAdvisory(
+                    celsiusTenths = tempTenths,
+                )
+                ThermalDeviceState.NOMINAL_COOL -> ThermalWarningUiState.Hidden
+            }
+        }
+        val hasSystemOverlayBanner = networkBannerUi !is NetworkResilienceUiState.Hidden ||
+            thermalBannerUi !is ThermalWarningUiState.Hidden ||
+            lmkdSnapshot.state != LmkdRecoveryState.MONITORING_HEALTHY
+
+        Column(modifier.fillMaxSize()) {
+            if (hasSystemOverlayBanner) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    NetworkBackoffAndFreezeBanner(
+                        state = networkBannerUi,
+                        onRetryNow = {
+                            val projId = networkSnapshot.activeProjectUuid ?: activeProject?.projectUuid
+                            val turnId = networkSnapshot.activeTurnUuid ?: engineSnapshot.activeTurnUuid
+                            if (projId != null && turnId != null) {
+                                scope.launch { networkCoordinator.retryFrozenTurnNow(projId, turnId) }
+                            }
+                        },
+                        onPauseAndEdit = {
+                            val projId = activeProject?.projectUuid
+                            val turnId = engineSnapshot.activeTurnUuid ?: "manual-pause"
+                            if (projId != null) {
+                                scope.launch { workspaceLocks.pauseTurnForManualEdit(projId, turnId) }
+                            }
+                        },
+                        onAbortAndUnlock = {
+                            networkCoordinator.abortTurnByUser()
+                            val projId = activeProject?.projectUuid
+                            if (projId != null) {
+                                val turnToken = TurnLockToken(
+                                    projectUuid = projId,
+                                    sessionId = engineSnapshot.activeSessionId ?: "active",
+                                    turnUuid = engineSnapshot.activeTurnUuid ?: "manual-abort",
+                                    issuedAtElapsedMs = monotonicClock.elapsedRealtime(),
+                                )
+                                scope.launch {
+                                    engineRepo.haltActiveTurn(turnToken.turnUuid)
+                                    workspaceLocks.releaseAfterAgentTurn(turnToken, TurnEndReason.HALTED_BY_USER)
+                                }
+                            }
+                        },
+                    )
+                    NonBlockingThermalWarningBanner(
+                        state = thermalBannerUi,
+                        directives = thermalSnapshot.mitigationDirectives,
+                        onSnooze = { thermalMonitor.snoozeCurrentAdvisory() },
+                    )
+                    LmkdCrashRecoveryBanner(
+                        snapshot = lmkdSnapshot,
+                        onApproveShellRecovery = {
+                            val projId = lmkdSnapshot.projectUuid ?: activeProject?.projectUuid
+                            if (projId != null) {
+                                scope.launch(Dispatchers.IO) { lmkdCoordinator.approveShellRecoveryAndResume(projId) }
+                            }
+                        },
+                        onApproveFileReview = {
+                            val projId = lmkdSnapshot.projectUuid ?: activeProject?.projectUuid
+                            if (projId != null) {
+                                scope.launch(Dispatchers.IO) { lmkdCoordinator.confirmFileReviewAndResume(projId) }
+                            }
+                        },
+                        onManualResume = {
+                            val projId = lmkdSnapshot.projectUuid ?: activeProject?.projectUuid
+                            if (projId != null) {
+                                scope.launch(Dispatchers.IO) { lmkdCoordinator.manualResumeHaltedRecovery(projId) }
+                            }
+                        },
+                        onAbortRecovery = {
+                            val projId = lmkdSnapshot.projectUuid ?: activeProject?.projectUuid
+                            if (projId != null) {
+                                scope.launch(Dispatchers.IO) { lmkdCoordinator.dismissRecoveryAndUnlock(projId) }
+                            }
+                        },
+                        onReviewDiffFile = { relPath ->
+                            val projId = lmkdSnapshot.projectUuid ?: activeProject?.projectUuid
+                            if (projId != null) {
+                                scope.launch {
+                                    if (editorManager.openOrFocusTab(projId, relPath).isSuccess) {
+                                        selectedTab = WorkspaceTab.CODE_AND_DIFFS
+                                        showDiffView = true
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+            AdaptiveWorkspaceScaffold(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                workspaceUiState = workspaceUiState,
             banners = banners,
             selectedTab = selectedTab,
             onSelectTab = { selectedTab = it },
@@ -679,6 +822,7 @@ fun EmbeddedWorkspaceShell(
                 }
             },
         )
+        }
     } else {
         OpenVibeRootNavHost(
             engineSnapshot = engineSnapshot,

@@ -37,6 +37,8 @@ import ai.openvibe.android.engine.runtime.EngineLifecycleRepository
 import ai.openvibe.android.engine.service.EngineControlBridge
 import ai.openvibe.android.thermal.ThermalMonitorRepository
 import ai.openvibe.android.updater.PostUpdateMigrationOrchestrator
+import ai.openvibe.android.updater.UpdateSignatureVerifier
+import ai.openvibe.android.updater.UpdaterRuntimeConfig
 import ai.openvibe.android.workspace.lock.WorkspaceLockCoordinator
 import ai.opencode.feature.settings.AppVersion
 import ai.opencode.feature.system.liveactivity.DictationLiveActivityClient
@@ -108,7 +110,15 @@ class OpenCodeApplication : Application(), Configuration.Provider {
         started = true
         // Compose Foundation 1.12.1 crashes on mouse presses after the last of multiple selectable texts.
         ComposeFoundationFlags.isMouseSelectionBetweenTextEnabled = false
-        DependencyValues.installRoot { this[AppContext] = applicationContext }
+        DependencyValues.installRoot {
+            this[AppContext] = applicationContext
+            this[UpdaterRuntimeConfig] = UpdaterRuntimeConfig(
+                pinnedPublicKeyB64 = BuildConfig.OPENVIBE_UPDATE_PUBKEY_B64,
+                repoSlug = BuildConfig.OPENVIBE_REPO_SLUG,
+                installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
+                installedRootfsSchemaVersion = UpdateSignatureVerifier.SUPPORTED_SCHEMA_VERSION,
+            )
+        }
         // Cold-start invariant: restore persisted workspace lock state synchronously (< 1 ms)
         // from active_lock.state before any UI composable or background worker starts.
         dependency(WorkspaceLockCoordinator)

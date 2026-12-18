@@ -171,6 +171,7 @@ class M21OverlaySheetsAndBannersInstrumentedTest {
         var snoozed = false
         var approvedShell = false
         var approvedFiles = false
+        var reviewedFile: String? = null
 
         val shellAudit = CrashAuditResult(
             deletedTempPaths = emptyList(),
@@ -237,6 +238,7 @@ class M21OverlaySheetsAndBannersInstrumentedTest {
                         onApproveFileReview = { approvedFiles = true },
                         onManualResume = {},
                         onAbortRecovery = {},
+                        onReviewDiffFile = { reviewedFile = it },
                     )
                 }
             }
@@ -249,6 +251,7 @@ class M21OverlaySheetsAndBannersInstrumentedTest {
         composeRule.onNodeWithTag("openvibe_lmkd_interrupted_shell_list").assertIsDisplayed()
         composeRule.onNodeWithTag("openvibe_lmkd_approve_shell_btn").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
         composeRule.onNodeWithTag("openvibe_lmkd_approve_files_btn").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        composeRule.onNodeWithText("assets/large.bin").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
 
         composeRule.runOnIdle {
             assertTrue(retried)
@@ -256,6 +259,7 @@ class M21OverlaySheetsAndBannersInstrumentedTest {
             assertTrue(snoozed)
             assertTrue(approvedShell)
             assertTrue(approvedFiles)
+            assertEquals("assets/large.bin", reviewedFile)
         }
     }
 }

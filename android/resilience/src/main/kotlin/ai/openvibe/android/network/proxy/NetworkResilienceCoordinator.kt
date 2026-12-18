@@ -1,7 +1,11 @@
 package ai.openvibe.android.network.proxy
 
+import ai.opencode.core.dependencies.AppContext
+import ai.opencode.core.dependencies.DependencyKey
+import ai.opencode.core.dependencies.dependency
 import ai.opencode.server.OpenCodeClient
 import ai.opencode.server.OpenCodeServer
+import ai.openvibe.android.core.database.OpenVibeCoreDatabase
 import ai.openvibe.android.core.database.WorkspaceProjectDao
 import ai.openvibe.android.core.preferences.ApiProfile
 import ai.openvibe.android.core.preferences.OpenVibePreferencesRepository
@@ -350,7 +354,20 @@ class NetworkResilienceCoordinator(
     fun computeTotalFrozenSnapshotBytes(): Long =
         snapshotSealer.totalSnapshotsBytes()
 
-    companion object {
+    companion object Key : DependencyKey<NetworkResilienceCoordinator> {
+        override val liveValue: NetworkResilienceCoordinator by lazy {
+            val ctx = dependency(AppContext)
+            val appFilesRoot = File(ctx.filesDir, "openvibe")
+            NetworkResilienceCoordinator(
+                filesDir = appFilesRoot,
+                snapshotSealer = FrozenRequestSnapshotSealer(appFilesRoot),
+                preferencesRepository = dependency(OpenVibePreferencesRepository),
+                projectDao = dependency(OpenVibeCoreDatabase).workspaceProjectDao(),
+                openCodeClient = dependency(OpenCodeClient),
+                clock = dependency(MonotonicClock),
+            )
+        }
+
         val RETRY_DELAYS_SECONDS = listOf(3L, 6L, 15L, 30L, 60L, 120L, 240L, 360L, 480L, 600L)
         const val FREEZE_RETRY_AFTER_THRESHOLD_SECONDS = 600L
         const val FROZEN_SNAPSHOT_WARN_CEILING_BYTES = 524_288_000L // 500 MiB

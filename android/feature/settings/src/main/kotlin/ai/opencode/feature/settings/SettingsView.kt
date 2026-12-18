@@ -43,16 +43,47 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import ai.openvibe.android.core.database.AutonomousUpdateStateEntity
+import ai.openvibe.android.core.database.OpenVibeCoreDatabase
+import ai.openvibe.android.core.database.UpdaterLifecycleState
+import ai.openvibe.android.core.preferences.ApiProfile
+import ai.openvibe.android.core.preferences.OpenVibePreferences
+import ai.openvibe.android.core.preferences.OpenVibePreferencesRepository
 import ai.openvibe.android.core.security.EncryptedCredentialsVault
+import ai.openvibe.android.core.time.MonotonicClock
 import ai.openvibe.android.credentials.CredentialVaultCatalogStore
 import ai.openvibe.android.credentials.HostCredentialHelperServer
+import ai.openvibe.android.engine.runtime.GuestConfigSynthesizer
+import ai.openvibe.android.engine.runtime.ProotCommandSpecificationBuilder
+import ai.openvibe.android.feature.settings.ApiProviderSettingsController
+import ai.openvibe.android.feature.settings.ApiProviderSettingsSheet
+import ai.openvibe.android.feature.settings.AutonomousUpdateBottomSheet
 import ai.openvibe.android.feature.settings.CredentialsVaultScreen
 import ai.openvibe.android.feature.settings.CredentialsVaultUiState
 import ai.openvibe.android.feature.settings.LegacyCredentialImportController
 import ai.openvibe.android.feature.settings.LegacyCredentialImportSheet
 import ai.openvibe.android.feature.settings.PendingLegacyCredentialFile
+import ai.openvibe.android.network.proxy.CustomEndpointSsrfGuard
+import ai.openvibe.android.ui.state.ApiProviderRoutingUiModel
+import ai.openvibe.android.updater.InstallPermissionCoordinator
+import ai.openvibe.android.updater.PackageInstallerSessionExecutor
+import ai.openvibe.android.updater.PreUpdateEngineQuiescer
+import ai.openvibe.android.updater.ResumableApkDownloader
+import ai.openvibe.android.updater.UpdateManifestPoller
+import ai.openvibe.android.updater.UpdateSignatureVerifier
+import ai.openvibe.android.updater.UpdaterRuntimeConfig
+import ai.openvibe.android.updater.VerifiedUpdateManifest
+import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import java.io.File
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.ConnectionSpec
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.MaterialTheme
@@ -270,6 +301,10 @@ private fun SettingsRootPage(store: SettingsStore) {
     val hideModels by remember { shared(ExperimentalFeature.hideModels.key).flow }.collectAsState()
     val notificationPermission by store.observe { it.notifications.permission }
     val returnFocus = rememberSettingsReturnFocus(store, page = null)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showApiProviderSheet by rememberSaveable { mutableStateOf(false) }
+    var showUpdateSheet by rememberSaveable { mutableStateOf(false) }
     val push = { page: SettingsPage ->
         returnFocus.opened(page)
         store.send(SettingsFeature.Action.PagePushed(page))
@@ -301,6 +336,10 @@ private fun SettingsRootPage(store: SettingsStore) {
                 SettingsDivider(inset = true)
                 SettingsRow("Credentials Vault", "lock.shield.fill", SettingsTint.Orange, modifier = returnFocus.on(SettingsPage.CredentialsVault)) {
                     push(SettingsPage.CredentialsVault)
+                }
+                SettingsDivider(inset = true)
+                SettingsRow("Model & API Provider Routing", "server.rack", SettingsTint.Indigo) {
+                    showApiProviderSheet = true
                 }
                 if (ExperimentalFeature.hideModels.isActive(hideModels)) {
                     SettingsDivider(inset = true)
@@ -338,12 +377,254 @@ private fun SettingsRootPage(store: SettingsStore) {
             ) {
                 ExperimentalSettingsRow(returnFocus.on(SettingsPage.Experimental())) { push(SettingsPage.Experimental()) }
                 SettingsDivider(inset = true)
+                SettingsRow("App & Runtime Updates", "arrow.down.circle.fill", SettingsTint.Blue) {
+                    showUpdateSheet = true
+                }
+                SettingsDivider(inset = true)
                 SettingsRow(stringResource(R.string.settings_developer_title), "hammer.fill", SettingsTint.Teal, modifier = returnFocus.on(SettingsPage.Developer), badge = if (developerMode) stringResource(R.string.settings_value_on) else null) {
                     push(SettingsPage.Developer)
                 }
             }
         }
     }
+
+    if (showApiProviderSheet) {
+        SettingsApiProviderSheetHost(
+            context = context,
+            onDismiss = { showApiProviderSheet = false },
+        )
+    }
+
+    if (showUpdateSheet) {
+        SettingsAutonomousUpdateSheetHost(
+            context = context,
+            onDismiss = { showUpdateSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun SettingsApiProviderSheetHost(
+    context: android.content.Context,
+    onDismiss: () -> Unit,
+) {
+    val prefsRepo = remember { dependency(OpenVibePreferencesRepository) }
+    val vault = remember { dependency(EncryptedCredentialsVault) }
+    val prefs by prefsRepo.preferences.collectAsState(initial = OpenVibePreferences())
+    val ssrfGuard = remember { CustomEndpointSsrfGuard() }
+    val guestConfigDir = remember(context) { File(context.filesDir, "openvibe/runtime/guest_config") }
+    val synthesizer = remember(context) {
+        GuestConfigSynthesizer(
+            runtimeRulesLoader = {
+                runCatching {
+                    context.assets.open("guardrails/OPENVIBE_RUNTIME_RULES.md").bufferedReader().use { it.readText() }
+                }.getOrDefault("")
+            },
+        )
+    }
+    val controller = remember(prefsRepo, vault, synthesizer, ssrfGuard) {
+        ApiProviderSettingsController(
+            preferencesRepository = prefsRepo,
+            credentialsVault = vault,
+            configSynthesizer = synthesizer,
+            ssrfGuard = ssrfGuard,
+        )
+    }
+    var storedSlots by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(prefs.apiProfile) {
+        storedSlots = withContext(Dispatchers.IO) { runCatching { vault.listSlots() }.getOrDefault(emptySet()) }
+    }
+    val totalRamBytes = remember(context) {
+        val am = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(info)
+        info.totalMem
+    }
+    val activeSlot = ApiProviderSettingsController.vaultSlotForProfile(prefs.apiProfile)
+    val uiModel = ApiProviderRoutingUiModel(
+        activeProfile = prefs.apiProfile,
+        activeModelId = prefs.activeModelId.ifBlank { GuestConfigSynthesizer.defaultModelFor(prefs.apiProfile) },
+        hasStoredKeyInVault = activeSlot == null || activeSlot in storedSlots,
+    )
+    ApiProviderSettingsSheet(
+        uiState = uiModel,
+        initialCustomUrl = prefs.byokCustomBaseUrl.orEmpty(),
+        initialAllowLanOptIn = prefs.allowLanCustomByok,
+        initialExperimentalLsp = prefs.enableExperimentalLspHighRam,
+        totalRamBytes = totalRamBytes,
+        customEndpointSsrfGuard = ssrfGuard,
+        hasStoredKeyProvider = { profile ->
+            val slot = ApiProviderSettingsController.vaultSlotForProfile(profile)
+            slot == null || slot in storedSlots
+        },
+        onTestConnection = { profile, customUrl ->
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val targetUrl = when (profile) {
+                        ApiProfile.ZEN_FREE_TIER, ApiProfile.ZEN_PRO_BYOK -> "https://opencode.ai/zen/v1/models"
+                        ApiProfile.ANTHROPIC_BYOK -> "https://api.anthropic.com/v1/models"
+                        ApiProfile.OPENAI_BYOK -> "https://api.openai.com/v1/models"
+                        ApiProfile.GEMINI_BYOK -> "https://generativelanguage.googleapis.com/v1beta/models"
+                        ApiProfile.OPENROUTER_BYOK -> "https://openrouter.ai/api/v1/models"
+                        ApiProfile.CUSTOM_OPENAI_BYOK -> {
+                            val raw = customUrl?.trim().orEmpty()
+                            val parsed = raw.toHttpUrlOrNull()
+                                ?: throw IllegalArgumentException("Enter a valid HTTPS custom endpoint URL")
+                            ssrfGuard.validateUrlAndResolvedIps(parsed, prefs.allowLanCustomByok).getOrThrow()
+                            "${raw.trimEnd('/')}/models"
+                        }
+                    }
+                    val client = OkHttpClient.Builder()
+                        .connectTimeout(5, TimeUnit.SECONDS)
+                        .readTimeout(5, TimeUnit.SECONDS)
+                        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+                        .build()
+                    client.newCall(Request.Builder().url(targetUrl).head().build()).execute().use { resp ->
+                        resp.code
+                    }
+                }
+            }
+        },
+        onSave = { profile, modelId, newKeyOrNull, customUrlOrNull, allowLanOptIn, enableExperimentalLsp ->
+            val res = withContext(Dispatchers.IO) {
+                controller.saveProfileAndSynthesizeConfig(
+                    profile = profile,
+                    modelId = modelId.ifBlank { GuestConfigSynthesizer.defaultModelFor(profile) },
+                    rawApiKey = newKeyOrNull,
+                    customEndpointUrl = customUrlOrNull,
+                    allowLanOptIn = allowLanOptIn,
+                    enableExperimentalLsp = enableExperimentalLsp,
+                    interceptorPort = 4097,
+                    proxyToken = ProotCommandSpecificationBuilder.generate256BitBase64UrlSecret(),
+                    guestConfigDir = guestConfigDir,
+                ).map { Unit }
+            }
+            storedSlots = withContext(Dispatchers.IO) { runCatching { vault.listSlots() }.getOrDefault(emptySet()) }
+            res
+        },
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun SettingsAutonomousUpdateSheetHost(
+    context: android.content.Context,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val prefsRepo = remember { dependency(OpenVibePreferencesRepository) }
+    val db = remember { dependency(OpenVibeCoreDatabase) }
+    val clock = remember { dependency(MonotonicClock) }
+    val runtimeConfig = remember { dependency(UpdaterRuntimeConfig) }
+    val updateDao = remember(db) { db.autonomousUpdateStateDao() }
+    val prefs by prefsRepo.preferences.collectAsState(initial = OpenVibePreferences())
+    val updateEntity by updateDao.observe().collectAsState(initial = AutonomousUpdateStateEntity())
+
+    val verifier = remember(runtimeConfig) {
+        UpdateSignatureVerifier(
+            pinnedPublicKeyB64 = runtimeConfig.pinnedPublicKeyB64,
+            repoSlug = runtimeConfig.repoSlug,
+        )
+    }
+    val poller = remember(verifier, updateDao, clock, runtimeConfig) {
+        UpdateManifestPoller(
+            verifier = verifier,
+            updateStateDao = updateDao,
+            clock = clock,
+            repoSlug = runtimeConfig.repoSlug,
+            installedVersionCodeProvider = { runtimeConfig.installedVersionCode },
+            installedRootfsSchemaVersionProvider = { runtimeConfig.installedRootfsSchemaVersion },
+        )
+    }
+    val permissionCoordinator = remember(context, updateDao, clock) {
+        InstallPermissionCoordinator(context = context, updateStateDao = updateDao, clock = clock)
+    }
+    val appFilesRoot = remember(context) { File(context.filesDir, "openvibe") }
+    val stagingDir = remember(appFilesRoot) { File(appFilesRoot, "updates") }
+    val downloader = remember(stagingDir, verifier, updateDao) {
+        ResumableApkDownloader(stagingDir = stagingDir, verifier = verifier, updateStateDao = updateDao)
+    }
+    val installer = remember(context, verifier, appFilesRoot, db, updateDao, clock) {
+        PackageInstallerSessionExecutor(
+            context = context,
+            verifier = verifier,
+            quiescer = PreUpdateEngineQuiescer(
+                filesDir = appFilesRoot,
+                coreDatabase = db,
+                updateStateDao = updateDao,
+                clock = clock,
+            ),
+            updateStateDao = updateDao,
+        )
+    }
+
+    var verifiedManifest by remember { mutableStateOf<VerifiedUpdateManifest?>(null) }
+    var progressPercent by remember { mutableStateOf(0) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    val entity = updateEntity ?: AutonomousUpdateStateEntity()
+
+    AutonomousUpdateBottomSheet(
+        updaterState = entity.updateStatus,
+        selectedChannel = prefs.updaterReleaseChannel,
+        manifest = verifiedManifest?.manifest,
+        downloadProgressPercent = progressPercent,
+        errorMessage = errorMessage,
+        canInstallPackages = permissionCoordinator.canRequestPackageInstalls(),
+        onSelectChannel = { ch ->
+            scope.launch { prefsRepo.setUpdaterReleaseChannel(ch) }
+        },
+        onCheckForUpdates = {
+            scope.launch {
+                errorMessage = null
+                poller.checkForUpdates(prefs.updaterReleaseChannel)
+                    .onSuccess { verifiedManifest = it }
+                    .onFailure { err -> errorMessage = err.message ?: "Manifest check failed" }
+            }
+        },
+        onDownloadAndInstall = {
+            val selected = verifiedManifest ?: return@AutonomousUpdateBottomSheet
+            scope.launch {
+                errorMessage = null
+                runCatching {
+                    var completedApk: File? = null
+                    downloader.downloadOrResumeApk(
+                        artifact = selected.artifact,
+                        pendingFullRootfsUncompressedBytes = selected.artifact.uncompressed_rootfs_bytes,
+                    ).collect { evt ->
+                        val total = evt.totalBytes.coerceAtLeast(1L)
+                        progressPercent = ((evt.bytesDownloaded * 100L) / total).toInt().coerceIn(0, 100)
+                        if (evt.errorMessage != null) {
+                            throw IllegalStateException(evt.errorMessage)
+                        }
+                        if (evt.verifiedApkFile != null) {
+                            completedApk = evt.verifiedApkFile
+                        }
+                    }
+                    val apk = completedApk ?: throw IllegalStateException("APK download did not produce a file")
+                    installer.quiesceAndCommitInstallSession(
+                        verifiedApk = apk,
+                        targetVersionCode = selected.manifest.version_code,
+                        targetVersionName = selected.manifest.version_name,
+                        targetRootfsSchemaVersion = selected.manifest.rootfs_schema_version,
+                        migrationMode = selected.migrationMode,
+                    ).getOrThrow()
+                }.onFailure { err ->
+                    errorMessage = err.message ?: "Update installation failed"
+                }
+            }
+        },
+        onRequestInstallPermission = {
+            scope.launch {
+                permissionCoordinator.beginPermissionWait()
+                runCatching {
+                    context.startActivity(permissionCoordinator.buildManageUnknownSourcesIntent(newTask = true))
+                }.onFailure { err ->
+                    errorMessage = err.message ?: "Unable to open install permission settings"
+                }
+            }
+        },
+        onDismiss = onDismiss,
+    )
 }
 
 /**

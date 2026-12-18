@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,6 +53,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -196,6 +198,7 @@ fun ApiProviderSettingsSheet(
     initialExperimentalLsp: Boolean = false,
     totalRamBytes: Long,
     customEndpointSsrfGuard: CustomEndpointSsrfGuard = CustomEndpointSsrfGuard(),
+    hasStoredKeyProvider: (ApiProfile) -> Boolean = { it == uiState.activeProfile && uiState.hasStoredKeyInVault },
     onTestConnection: suspend (ApiProfile, String?) -> Result<Int>,
     onSave: suspend (
         profile: ApiProfile,
@@ -242,6 +245,7 @@ fun ApiProviderSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -261,24 +265,25 @@ fun ApiProviderSettingsSheet(
             ) {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     ApiProfile.entries.forEach { profile ->
+                        val selectProfile = {
+                            if (modelIdInput.isBlank() || modelIdInput == GuestConfigSynthesizer.defaultModelFor(selectedProfile)) {
+                                modelIdInput = GuestConfigSynthesizer.defaultModelFor(profile)
+                            }
+                            selectedProfile = profile
+                            validationError = null
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = UiHarnessConstants.MIN_TOUCH_TARGET_DP)
-                                .clickable {
-                                    selectedProfile = profile
-                                    validationError = null
-                                }
+                                .clickable(onClick = selectProfile)
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                                 .testTag("openvibe_profile_option_${profile.name}"),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             RadioButton(
                                 selected = selectedProfile == profile,
-                                onClick = {
-                                    selectedProfile = profile
-                                    validationError = null
-                                },
+                                onClick = selectProfile,
                             )
                             Column(modifier = Modifier.padding(start = 8.dp)) {
                                 Text(
@@ -348,9 +353,10 @@ fun ApiProviderSettingsSheet(
             }
 
             if (selectedProfile != ApiProfile.ZEN_FREE_TIER) {
+                val hasKeyForSelected = hasStoredKeyProvider(selectedProfile)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = if (uiState.hasStoredKeyInVault) {
+                        text = if (hasKeyForSelected) {
                             "API Key (Key stored in Zone-1 Keystore — enter new key to rotate)"
                         } else {
                             "API Key (Encrypted in Zone-1 Keystore)"
@@ -358,29 +364,32 @@ fun ApiProviderSettingsSheet(
                         style = OpenCodeTextStyles.caption1,
                         color = colors.secondaryText,
                     )
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = colors.groupedCard,
-                        border = BorderStroke(1.dp, colors.border),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        BasicSecureTextField(
-                            state = apiKeyFieldState,
-                            textObfuscationMode = TextObfuscationMode.RevealLastTyped,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Password,
-                                autoCorrectEnabled = false,
-                            ),
-                            textStyle = TextStyle(
-                                fontFamily = OpenCodeFonts.jetbrainsMono,
-                                color = colors.strongText,
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = UiHarnessConstants.MIN_TOUCH_TARGET_DP)
-                                .padding(horizontal = 12.dp, vertical = 12.dp)
-                                .testTag("openvibe_api_key_secure_input"),
-                        )
+                    LtrCodeSubtree {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.groupedCard,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            BasicSecureTextField(
+                                state = apiKeyFieldState,
+                                textObfuscationMode = TextObfuscationMode.RevealLastTyped,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    autoCorrectEnabled = false,
+                                ),
+                                textStyle = TextStyle(
+                                    fontFamily = OpenCodeFonts.jetbrainsMono,
+                                    color = colors.strongText,
+                                ),
+                                cursorBrush = SolidColor(colors.accent),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = UiHarnessConstants.MIN_TOUCH_TARGET_DP)
+                                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                                    .testTag("openvibe_api_key_secure_input"),
+                            )
+                        }
                     }
                 }
             }
@@ -429,6 +438,7 @@ fun ApiProviderSettingsSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OutlinedButton(
+                    enabled = testStatus != ConnectionTestUiStatus.TESTING,
                     onClick = {
                         scope.launch {
                             if (selectedProfile == ApiProfile.CUSTOM_OPENAI_BYOK) {

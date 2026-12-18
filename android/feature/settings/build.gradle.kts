@@ -8,6 +8,11 @@ android {
     testOptions.unitTests.isIncludeAndroidResources = true
 }
 
+tasks.withType<Test>().configureEach {
+    // Isolate Robolectric's Android Keystore provider mutations from plain JUnit4 SunJCE / TLS tests.
+    forkEvery = 1
+}
+
 // The graph is acyclic: media, voice, system < transcript, composer, settings < session < drawer <
 // app.
 dependencies {

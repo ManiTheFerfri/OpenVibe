@@ -6,6 +6,7 @@ import ai.opencode.core.ui.OpenCodeTheme
 import ai.opencode.feature.system.R
 import ai.openvibe.android.recovery.LmkdRecoverySnapshot
 import ai.openvibe.android.recovery.LmkdRecoveryState
+import ai.openvibe.android.ui.state.UiHarnessConstants
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
@@ -162,7 +164,8 @@ fun LmkdCrashRecoveryBanner(
                                 .fillMaxWidth()
                                 .let { base ->
                                     if (onReviewDiffFile != null) {
-                                        base.clickable { onReviewDiffFile(relPath) }
+                                        base.heightIn(min = UiHarnessConstants.MIN_TOUCH_TARGET_DP)
+                                            .clickable { onReviewDiffFile(relPath) }
                                     } else {
                                         base
                                     }
