@@ -22,6 +22,7 @@ import ai.openvibe.android.workspace.lock.WorkspaceLockCoordinator
 import ai.openvibe.android.feature.drawer.editor.ManualCodeEditorScreen
 import ai.openvibe.android.feature.media.preview.LocalWebPreviewSheet
 import ai.openvibe.android.feature.media.terminal.AnsiVt100RingBufferParser
+import ai.openvibe.android.feature.media.terminal.EmbeddedTerminalSheet
 import ai.openvibe.android.feature.media.terminal.VirtualizedTerminalCanvas
 import ai.openvibe.android.resilience.preview.PreviewLoopbackProxy
 import ai.openvibe.android.ui.state.EngineBadgeUiState
@@ -96,6 +97,7 @@ fun EmbeddedWorkspaceShell(
     val previewProxy = remember { PreviewLoopbackProxy() }
     val detectedPorts by portScanner.observeDetectedGuestPorts().collectAsState()
     var activePreviewPort by remember { mutableStateOf<Int?>(null) }
+    var showTerminalSheet by remember { mutableStateOf(false) }
 
     DisposableEffect(previewProxy) {
         onDispose { previewProxy.stop() }
@@ -192,10 +194,38 @@ fun EmbeddedWorkspaceShell(
                 }
             },
             terminalContent = {
-                Box(Modifier.fillMaxSize().testTag("openvibe_terminal_pane")) {
+                Column(Modifier.fillMaxSize().testTag("openvibe_terminal_pane")) {
+                    androidx.compose.foundation.layout.Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { showTerminalSheet = true },
+                            modifier = Modifier.heightIn(min = UiHarnessConstants.MIN_TOUCH_TARGET_DP),
+                        ) {
+                            Text("Search & Export Logs")
+                        }
+                        OutlinedButton(
+                            onClick = { terminalParser.clear() },
+                            modifier = Modifier.heightIn(min = UiHarnessConstants.MIN_TOUCH_TARGET_DP),
+                        ) {
+                            Text("Clear")
+                        }
+                    }
                     VirtualizedTerminalCanvas(
                         snapshotProvider = { terminalParser.snapshot() },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
+                    if (showTerminalSheet) {
+                        EmbeddedTerminalSheet(
+                            title = activeProject?.displayName ?: "Terminal",
+                            snapshotProvider = { terminalParser.snapshot() },
+                            onClear = { terminalParser.clear() },
+                            onDismiss = { showTerminalSheet = false },
+                        )
+                    }
                 }
             },
             previewContent = {
@@ -220,9 +250,12 @@ fun EmbeddedWorkspaceShell(
                         Text("Open Local Web Preview (Port $primaryPort)")
                     }
                     activePreviewPort?.let { port ->
+                        val initialBootstrapUrl = remember(previewProxy, port) {
+                            previewProxy.createPreviewBootstrapUrl(port)
+                        }
                         LocalWebPreviewSheet(
                             initialPort = port,
-                            bootstrapUrl = previewProxy.createPreviewBootstrapUrl(port),
+                            bootstrapUrl = initialBootstrapUrl,
                             onSwitchPort = { requested ->
                                 portScanner.probeManualPort(requested)
                                     .map { detected -> previewProxy.createPreviewBootstrapUrl(detected.port) }

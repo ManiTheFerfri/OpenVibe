@@ -101,13 +101,16 @@ fun VirtualizedTerminalCanvas(
         var lastSeenLineId = coalescedSnapshot.totalLinesCommitted
         var lastCount = coalescedSnapshot.lines.size
         var lastAlt = coalescedSnapshot.alternateScreenActive
+        var lastMutation = coalescedSnapshot.mutationEpoch
         while (true) {
             val latest = snapshotProvider()
-            if (latest.totalLinesCommitted != lastSeenLineId ||
+            if (latest.mutationEpoch != lastMutation ||
+                latest.totalLinesCommitted != lastSeenLineId ||
                 latest.lines.size != lastCount ||
                 latest.alternateScreenActive != lastAlt
             ) {
                 coalescedSnapshot = latest
+                lastMutation = latest.mutationEpoch
                 lastSeenLineId = latest.totalLinesCommitted
                 lastCount = latest.lines.size
                 lastAlt = latest.alternateScreenActive

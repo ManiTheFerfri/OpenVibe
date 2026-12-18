@@ -22,6 +22,7 @@ data class TerminalSnapshot(
     val lines: List<TerminalLineModel>,
     val alternateScreenActive: Boolean,
     val totalLinesCommitted: Long,
+    val mutationEpoch: Long = 0L,
 )
 
 /**
@@ -117,6 +118,7 @@ class AnsiVt100RingBufferParser(
 
     private val lock = Any()
     private val lineIdCounter = AtomicLong(1L)
+    private val mutationCounter = AtomicLong(0L)
     private val ring = ArrayDeque<TerminalLineModel>(minOf(maxLines, 256))
     private val current = ActiveLineBuilder()
     private val attrs = SgrAttributes()
@@ -185,6 +187,7 @@ class AnsiVt100RingBufferParser(
                 else -> idx++
             }
         }
+        mutationCounter.incrementAndGet()
         return snapshotLocked()
     }
 
@@ -196,6 +199,7 @@ class AnsiVt100RingBufferParser(
         pendingCarry = ""
         overwriteOnNextChar = false
         currentLineId = lineIdCounter.getAndIncrement()
+        mutationCounter.incrementAndGet()
     }
 
     fun snapshot(): TerminalSnapshot = synchronized(lock) { snapshotLocked() }
@@ -256,6 +260,7 @@ class AnsiVt100RingBufferParser(
             lines = list,
             alternateScreenActive = alternateScreenActive,
             totalLinesCommitted = (currentLineId - 1L).coerceAtLeast(0L),
+            mutationEpoch = mutationCounter.get(),
         )
     }
 
@@ -269,7 +274,7 @@ class AnsiVt100RingBufferParser(
         return when (input[escPos + 1]) {
             '[' -> {
                 var i = escPos + 2
-                while (i < len) {
+                while (i < len && (i - escPos) <= MAX_ESCAPE_SEQUENCE_CHARS) {
                     val c = input[i]
                     if (c in '@'..'~') {
                         val params = input.substring(escPos + 2, i)
@@ -278,16 +283,16 @@ class AnsiVt100RingBufferParser(
                     }
                     i++
                 }
-                -1
+                if (i - escPos > MAX_ESCAPE_SEQUENCE_CHARS) i else -1
             }
             ']' -> {
                 var i = escPos + 2
-                while (i < len) {
+                while (i < len && (i - escPos) <= MAX_ESCAPE_SEQUENCE_CHARS) {
                     if (input[i] == '\u0007') return i + 1
                     if (input[i] == '\u001b' && i + 1 < len && input[i + 1] == '\\') return i + 2
                     i++
                 }
-                -1
+                if (i - escPos > MAX_ESCAPE_SEQUENCE_CHARS) i else -1
             }
             else -> escPos + 2
         }
@@ -311,6 +316,7 @@ class AnsiVt100RingBufferParser(
                         val popped = ring.removeLast()
                         current.clear()
                         current.text.append(popped.plainText)
+                        current.spans.addAll(popped.styledText.spanStyles)
                         currentLineId = popped.absoluteLineId
                         overwriteOnNextChar = true
                     }
@@ -376,6 +382,7 @@ class AnsiVt100RingBufferParser(
         const val DEFAULT_RING_CAPACITY: Int = 20_000
         const val PER_TOOL_CAPACITY: Int = UiHarnessConstants.TERMINAL_MAX_RING_LINES_PER_TOOL
         const val COMBINED_CAPACITY: Int = UiHarnessConstants.TERMINAL_COMBINED_MAX_LINES
+        const val MAX_ESCAPE_SEQUENCE_CHARS: Int = 256
 
         private val BASIC_16_COLORS = arrayOf(
             Color(0xFF1E1E1E), // Black

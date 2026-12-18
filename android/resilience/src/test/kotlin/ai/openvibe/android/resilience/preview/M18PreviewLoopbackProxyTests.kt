@@ -6,6 +6,8 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -223,6 +225,100 @@ class M18PreviewLoopbackProxyTests {
             ws.cancel()
         } finally {
             proxy.stop()
+        }
+    }
+
+    @Test
+    fun blocksCrlfInRedirectPathBlocksIpv6PivotRedirectsAndClosesActiveWsOnStop() {
+        assertEquals("/", PreviewLoopbackProxy.sanitizeRelativePath("/foo\r\nSet-Cookie: evil=1"))
+        assertEquals("/", PreviewLoopbackProxy.sanitizeRelativePath("/\\evil.com"))
+        assertEquals("/app?x=1", PreviewLoopbackProxy.sanitizeRelativePath("/app?x=1"))
+
+        val upstreamServer = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val running = AtomicBoolean(true)
+        val serverThread = Thread {
+            while (running.get() && !upstreamServer.isClosed) {
+                val sock = runCatching { upstreamServer.accept() }.getOrNull() ?: break
+                sock.use { s ->
+                    val reader = BufferedReader(InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII))
+                    val reqLine = reader.readLine().orEmpty()
+                    val hdrs = mutableMapOf<String, String>()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        val colon = line.indexOf(':')
+                        if (colon > 0) hdrs[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+                    }
+                    val out = s.getOutputStream()
+                    if (reqLine.contains("/pivot6")) {
+                        out.write(
+                            ("HTTP/1.1 302 Found\r\nLocation: http://[::1]:4097/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                .toByteArray(StandardCharsets.US_ASCII),
+                        )
+                        out.flush()
+                    } else if (hdrs["upgrade"]?.equals("websocket", ignoreCase = true) == true) {
+                        val key = hdrs["sec-websocket-key"].orEmpty()
+                        val sha1 = MessageDigest.getInstance("SHA-1")
+                            .digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray(StandardCharsets.US_ASCII))
+                        val accept = Base64.getEncoder().encodeToString(sha1)
+                        out.write(
+                            ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n")
+                                .toByteArray(StandardCharsets.US_ASCII),
+                        )
+                        out.flush()
+                        Thread.sleep(5_000)
+                    }
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val proxy = PreviewLoopbackProxy()
+        try {
+            val proxyPort = proxy.start()
+            val client = OkHttpClient.Builder().followRedirects(false).build()
+            val bootstrap = proxy.createPreviewBootstrapUrl(upstreamServer.localPort, "/app\r\nX-Injected: 1")
+            val cookie = client.newCall(Request.Builder().url(bootstrap).build()).execute().use { r ->
+                assertEquals(302, r.code)
+                assertEquals("/", r.header("Location"))
+                r.header("Set-Cookie").orEmpty().substringBefore(';')
+            }
+            client.newCall(
+                Request.Builder().url("http://127.0.0.1:$proxyPort/pivot6").header("Cookie", cookie).build(),
+            ).execute().use { pivot ->
+                assertEquals(403, pivot.code)
+            }
+
+            // Open an authenticated WebSocket tunnel and verify proxy.stop() unblocks and closes cleanly
+            val wsOpened = CountDownLatch(1)
+            val wsClosed = CountDownLatch(1)
+            val ws = client.newWebSocket(
+                Request.Builder().url("http://127.0.0.1:$proxyPort/hmr").header("Cookie", cookie).build(),
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        wsOpened.countDown()
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        wsClosed.countDown()
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        wsClosed.countDown()
+                    }
+                },
+            )
+            assertTrue(wsOpened.await(5, TimeUnit.SECONDS))
+            proxy.stop()
+            assertTrue(wsClosed.await(3, TimeUnit.SECONDS))
+            ws.cancel()
+        } finally {
+            running.set(false)
+            proxy.stop()
+            upstreamServer.close()
+            serverThread.join(1_000)
         }
     }
 }

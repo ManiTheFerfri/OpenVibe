@@ -230,8 +230,26 @@ fun LocalWebPreviewSheet(
                                     portError = null
                                     activePort = parsed
                                     consoleErrors.clear()
-                                    currentUrl = newBootstrapUrl
-                                    webViewRef?.loadUrl(newBootstrapUrl)
+                                    val cleanPath = pathInput.trim().let { p ->
+                                        if (p.isEmpty() || !p.startsWith('/') || p.startsWith("//") || p.startsWith("/\\")) "/" else p
+                                    }
+                                    val targetUrl = runCatching {
+                                        val u = Uri.parse(newBootstrapUrl)
+                                        if (u.getQueryParameter("nonce") != null && cleanPath != "/") {
+                                            val b = u.buildUpon().clearQuery()
+                                            for (k in u.queryParameterNames) {
+                                                if (k != "redirect") {
+                                                    b.appendQueryParameter(k, u.getQueryParameter(k))
+                                                }
+                                            }
+                                            b.appendQueryParameter("redirect", cleanPath)
+                                            b.build().toString()
+                                        } else {
+                                            newBootstrapUrl
+                                        }
+                                    }.getOrDefault(newBootstrapUrl)
+                                    currentUrl = targetUrl
+                                    webViewRef?.loadUrl(targetUrl)
                                 }.onFailure { err ->
                                     portError = err.message ?: "Unable to connect to port $parsed"
                                 }
@@ -320,9 +338,11 @@ fun LocalWebPreviewSheet(
                         if (externalBrowserLauncher != null) {
                             externalBrowserLauncher(uri)
                         } else {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
                         }
                     },
                     border = BorderStroke(1.dp, colors.border),
@@ -371,6 +391,9 @@ fun LocalWebPreviewSheet(
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
                                         if (msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                            if (consoleErrors.size >= MAX_CAPTURED_CONSOLE_ERRORS) {
+                                                consoleErrors.removeAt(0)
+                                            }
                                             consoleErrors.add("[L${msg.lineNumber()}] ${msg.message()}")
                                         }
                                         return super.onConsoleMessage(msg)
@@ -378,6 +401,16 @@ fun LocalWebPreviewSheet(
                                 }
 
                                 webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView,
+                                        request: WebResourceRequest,
+                                    ): Boolean {
+                                        val scheme = request.url.scheme?.lowercase()
+                                        if (scheme != "http" && scheme != "https") return true
+                                        if (request.url.port in blockedInternalPorts) return true
+                                        return false
+                                    }
+
                                     override fun shouldInterceptRequest(
                                         view: WebView,
                                         request: WebResourceRequest,
@@ -420,3 +453,5 @@ fun LocalWebPreviewSheet(
         }
     }
 }
+
+private const val MAX_CAPTURED_CONSOLE_ERRORS: Int = 100

@@ -38,6 +38,7 @@ class PreviewLoopbackProxy(
 ) : Closeable {
     private val sessionCookieValue: String = randomHex(32)
     private val validNonces = ConcurrentHashMap<String, Int>()
+    private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
     private var executor: ExecutorService? = null
@@ -67,6 +68,8 @@ class PreviewLoopbackProxy(
         if (running.compareAndSet(true, false)) {
             runCatching { serverSocket?.close() }
             serverSocket = null
+            activeSockets.forEach { sock -> runCatching { sock.close() } }
+            activeSockets.clear()
             executor?.shutdownNow()
             executor = null
             validNonces.clear()
@@ -88,6 +91,9 @@ class PreviewLoopbackProxy(
         require(port in 1024..65535) { "Invalid dev server port: $port" }
         val blocked = blockedInternalPortsProvider() + actualListenPort
         require(port !in blocked) { "Blocked internal OpenVibe port: $port" }
+        if (validNonces.size >= MAX_PENDING_NONCES) {
+            validNonces.clear()
+        }
         val nonce = randomHex(8) // 64-bit single-use nonce
         validNonces[nonce] = port
         activePrefersIpv6 = prefersIpv6
@@ -104,8 +110,13 @@ class PreviewLoopbackProxy(
                 break
             }
             pool.execute {
-                client.use {
-                    runCatching { handleClient(it) }
+                activeSockets.add(client)
+                try {
+                    client.use {
+                        runCatching { handleClient(it) }
+                    }
+                } finally {
+                    activeSockets.remove(client)
                 }
             }
         }
@@ -189,99 +200,116 @@ class PreviewLoopbackProxy(
             return
         }
 
-        upstreamSocket.use { upstream ->
-            upstream.soTimeout = 15_000
-            val upstreamOut = upstream.getOutputStream()
-            val upstreamIn = BufferedInputStream(upstream.getInputStream())
+        activeSockets.add(upstreamSocket)
+        try {
+            upstreamSocket.use { upstream ->
+                upstream.soTimeout = 15_000
+                val upstreamOut = upstream.getOutputStream()
+                val upstreamIn = BufferedInputStream(upstream.getInputStream())
 
-            val rewrittenHeaders = rewriteRequestHeaders(
-                headers = headers,
-                proxyPort = listeningPort,
-                devPort = targetPort,
-                upstreamAddressHost = formatHostForHeader(upstream.inetAddress, targetPort),
-            )
-            val outboundHead = buildString {
-                append(method).append(' ').append(rawTarget).append(' ').append(version).append("\r\n")
-                for ((k, v) in rewrittenHeaders) {
-                    append(k).append(": ").append(v).append("\r\n")
-                }
-                append("\r\n")
-            }
-            upstreamOut.write(outboundHead.toByteArray(StandardCharsets.US_ASCII))
-
-            val contentLength = findHeaderIgnoreCase(headers, "Content-Length")?.toLongOrNull() ?: 0L
-            if (contentLength > 0L) {
-                copyFixedBytes(input, upstreamOut, contentLength)
-            }
-            upstreamOut.flush()
-
-            val upstreamResponseHead = readHeaderBlock(upstreamIn)
-            if (upstreamResponseHead == null) {
-                writeSimpleResponse(output, 502, "Bad Gateway", "Empty response from dev server")
-                return
-            }
-
-            val respLines = upstreamResponseHead.split("\r\n")
-            val statusLine = respLines.firstOrNull().orEmpty()
-            val statusCode = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 502
-
-            val outHeaderLines = ArrayList<String>(respLines.size)
-            outHeaderLines += statusLine
-            for (i in 1 until respLines.size) {
-                val hLine = respLines[i]
-                val colon = hLine.indexOf(':')
-                if (colon > 0 && hLine.substring(0, colon).equals("Location", ignoreCase = true)) {
-                    val rawLoc = hLine.substring(colon + 1).trim()
-                    val rewrittenLoc = checkAndRewriteLocation(rawLoc, targetPort, blocked)
-                    if (rewrittenLoc == null) {
-                        writeSimpleResponse(output, 403, "Forbidden", "Blocked redirect target in upstream response")
-                        return
+                val rewrittenHeaders = rewriteRequestHeaders(
+                    headers = headers,
+                    proxyPort = listeningPort,
+                    devPort = targetPort,
+                    upstreamAddressHost = formatHostForHeader(upstream.inetAddress, targetPort),
+                )
+                val outboundHead = buildString {
+                    append(method).append(' ').append(rawTarget).append(' ').append(version).append("\r\n")
+                    for ((k, v) in rewrittenHeaders) {
+                        append(k).append(": ").append(v).append("\r\n")
                     }
-                    outHeaderLines += "Location: $rewrittenLoc"
+                    append("\r\n")
+                }
+                upstreamOut.write(outboundHead.toByteArray(StandardCharsets.US_ASCII))
+
+                val reqChunked = findHeaderIgnoreCase(headers, "Transfer-Encoding")
+                    ?.contains("chunked", ignoreCase = true) == true
+                val contentLength = findHeaderIgnoreCase(headers, "Content-Length")?.toLongOrNull() ?: 0L
+                if (reqChunked) {
+                    copyChunkedBody(input, upstreamOut)
+                } else if (contentLength > 0L) {
+                    copyFixedBytes(input, upstreamOut, contentLength)
+                }
+                upstreamOut.flush()
+
+                val upstreamResponseHead = readHeaderBlock(upstreamIn)
+                if (upstreamResponseHead == null) {
+                    writeSimpleResponse(output, 502, "Bad Gateway", "Empty response from dev server")
+                    return
+                }
+
+                val respLines = upstreamResponseHead.split("\r\n")
+                val statusLine = respLines.firstOrNull().orEmpty()
+                val statusCode = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 502
+
+                val outHeaderLines = ArrayList<String>(respLines.size)
+                outHeaderLines += statusLine
+                for (i in 1 until respLines.size) {
+                    val hLine = respLines[i]
+                    val colon = hLine.indexOf(':')
+                    if (colon > 0 && hLine.substring(0, colon).equals("Location", ignoreCase = true)) {
+                        val rawLoc = hLine.substring(colon + 1).trim()
+                        val rewrittenLoc = checkAndRewriteLocation(rawLoc, targetPort, blocked)
+                        if (rewrittenLoc == null) {
+                            writeSimpleResponse(output, 403, "Forbidden", "Blocked redirect target in upstream response")
+                            return
+                        }
+                        outHeaderLines += "Location: $rewrittenLoc"
+                    } else {
+                        outHeaderLines += hLine
+                    }
+                }
+
+                val serializedRespHead = outHeaderLines.joinToString("\r\n") + "\r\n\r\n"
+                output.write(serializedRespHead.toByteArray(StandardCharsets.US_ASCII))
+                output.flush()
+
+                if (statusCode == 101) {
+                    // Full-duplex WebSocket tunnel for Vite/Next HMR; closing either side shuts the other down cleanly.
+                    client.soTimeout = 0
+                    upstream.soTimeout = 0
+                    val upstreamToClient = Thread({
+                        try {
+                            runCatching { copyStream(upstreamIn, output) }
+                        } finally {
+                            runCatching { client.close() }
+                        }
+                    }, "PreviewWsDownstream").apply {
+                        isDaemon = true
+                        start()
+                    }
+                    try {
+                        runCatching { copyStream(input, upstreamOut) }
+                    } finally {
+                        runCatching { upstream.close() }
+                        runCatching { upstreamToClient.join(1_000L) }
+                    }
+                    return
+                }
+
+                val respContentLen = respLines.firstOrNull { line ->
+                    val c = line.indexOf(':')
+                    c > 0 && line.substring(0, c).equals("Content-Length", ignoreCase = true)
+                }?.substringAfter(':')?.trim()?.toLongOrNull()
+                val isChunked = respLines.any { line ->
+                    val c = line.indexOf(':')
+                    c > 0 && line.substring(0, c).equals("Transfer-Encoding", ignoreCase = true) &&
+                        line.contains("chunked", ignoreCase = true)
+                }
+
+                if (method == "HEAD" || statusCode == 204 || statusCode == 304) {
+                    // No body
+                } else if (isChunked) {
+                    copyChunkedBody(upstreamIn, output)
+                } else if (respContentLen != null) {
+                    copyFixedBytes(upstreamIn, output, respContentLen)
                 } else {
-                    outHeaderLines += hLine
+                    copyStream(upstreamIn, output)
                 }
+                output.flush()
             }
-
-            val serializedRespHead = outHeaderLines.joinToString("\r\n") + "\r\n\r\n"
-            output.write(serializedRespHead.toByteArray(StandardCharsets.US_ASCII))
-            output.flush()
-
-            if (statusCode == 101) {
-                // Full-duplex WebSocket tunnel for Vite/Next HMR
-                client.soTimeout = 0
-                upstream.soTimeout = 0
-                val upstreamToClient = Thread({
-                    runCatching { copyStream(upstreamIn, output) }
-                }, "PreviewWsDownstream").apply {
-                    isDaemon = true
-                    start()
-                }
-                runCatching { copyStream(input, upstreamOut) }
-                runCatching { upstreamToClient.join(1_000L) }
-                return
-            }
-
-            val respContentLen = respLines.firstOrNull { line ->
-                val c = line.indexOf(':')
-                c > 0 && line.substring(0, c).equals("Content-Length", ignoreCase = true)
-            }?.substringAfter(':')?.trim()?.toLongOrNull()
-            val isChunked = respLines.any { line ->
-                val c = line.indexOf(':')
-                c > 0 && line.substring(0, c).equals("Transfer-Encoding", ignoreCase = true) &&
-                    line.contains("chunked", ignoreCase = true)
-            }
-
-            if (method == "HEAD" || statusCode == 204 || statusCode == 304) {
-                // No body
-            } else if (isChunked) {
-                copyChunkedBody(upstreamIn, output)
-            } else if (respContentLen != null) {
-                copyFixedBytes(upstreamIn, output, respContentLen)
-            } else {
-                copyStream(upstreamIn, output)
-            }
-            output.flush()
+        } finally {
+            activeSockets.remove(upstreamSocket)
         }
     }
 
@@ -334,6 +362,7 @@ class PreviewLoopbackProxy(
     companion object {
         const val BOOTSTRAP_PATH = "/__openvibe_preview_init"
         const val COOKIE_NAME = "__ov_preview"
+        const val MAX_PENDING_NONCES = 64
         val DEFAULT_INTERNAL_PORTS = setOf(4096, 4097, 4098, 4099)
 
         fun defaultUpstreamTargets(port: Int): List<Pair<String, Int>> =
@@ -342,7 +371,8 @@ class PreviewLoopbackProxy(
         fun sanitizeRelativePath(raw: String): String {
             val trimmed = raw.trim()
             if (trimmed.isEmpty() || !trimmed.startsWith('/')) return "/"
-            if (trimmed.startsWith("//")) return "/"
+            if (trimmed.startsWith("//") || trimmed.startsWith("/\\")) return "/"
+            if (trimmed.any { it == '\r' || it == '\n' || it == '\u0000' || it == '\\' }) return "/"
             return trimmed
         }
 
@@ -390,15 +420,18 @@ class PreviewLoopbackProxy(
             devPort: Int,
             blockedPorts: Set<Int>,
         ): String? {
-            val uri = runCatching { java.net.URI(location) }.getOrNull() ?: return location
+            if (location.any { it == '\r' || it == '\n' || it == '\u0000' }) return null
+            val uri = runCatching { java.net.URI(location) }.getOrNull() ?: return null
             val port = uri.port.takeIf { it > 0 }
             if (port != null && port in blockedPorts) return null
-            if (port != null && port != devPort) {
-                // External or other localhost port must not pivot silently to non-dev ports
-                val host = uri.host?.lowercase(Locale.ROOT)
-                if (host == "127.0.0.1" || host == "localhost" || host == "::1") return null
+            val normalizedHost = uri.host?.trim('[', ']')?.lowercase(Locale.ROOT)
+            val isLoopback = normalizedHost == "127.0.0.1" || normalizedHost == "localhost" ||
+                normalizedHost == "::1" || normalizedHost == "0.0.0.0" ||
+                normalizedHost == "::ffff:127.0.0.1"
+            if (port != null && port != devPort && isLoopback) {
+                return null
             }
-            if (uri.scheme != null && (uri.host == "127.0.0.1" || uri.host == "localhost" || uri.host == "::1")) {
+            if (uri.scheme != null && isLoopback) {
                 val path = uri.rawPath?.ifEmpty { "/" } ?: "/"
                 val q = uri.rawQuery?.let { "?$it" } ?: ""
                 return "$path$q"

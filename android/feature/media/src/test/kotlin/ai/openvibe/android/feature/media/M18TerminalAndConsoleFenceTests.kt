@@ -93,4 +93,18 @@ class M18TerminalAndConsoleFenceTests {
         assertTrue(inner.contains("\\`\\`\\`"))
         assertTrue(inner.toByteArray(StandardCharsets.UTF_8).size <= BrowserConsoleErrorFormatter.MAX_PAYLOAD_BYTES)
     }
+
+    @Test
+    fun capsMalformedEscapeCarryAndBumpsMutationEpochOnInPlaceProgress() {
+        val parser = AnsiVt100RingBufferParser(maxLines = 100)
+        val first = parser.append("progress 10%")
+        val second = parser.append("\rprogress 90%")
+        assertTrue(second.mutationEpoch > first.mutationEpoch)
+        assertEquals("progress 90%", second.lines.single().plainText)
+
+        // Unterminated 10KB CSI garbage must not cause unbounded carry or OOM/O(N^2) stall
+        val hugeMalformedCsi = "\u001B[" + "1".repeat(10_000)
+        val afterGarbage = parser.append(hugeMalformedCsi + "\nclean after\n")
+        assertTrue(afterGarbage.lines.any { it.plainText == "clean after" })
+    }
 }

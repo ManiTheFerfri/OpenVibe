@@ -113,7 +113,7 @@ class GuestPortScanner(
                     supportsIpv6 = v6,
                     sourceLabel = sourceLabel,
                     isManual = isManual,
-                    detectedAtEpochMs = System.currentTimeMillis(),
+                    detectedAtEpochMs = clock.currentTimeMillis(),
                 )
                 upsertDetectedPort(detected)
                 return Result.success(detected)
