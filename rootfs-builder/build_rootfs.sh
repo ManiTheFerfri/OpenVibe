@@ -15,7 +15,8 @@ WORK_DIR="${OPENVIBE_ROOTFS_WORK:-/tmp/openvibe-rootfs-work}"
 
 OPENCODE_VERSION="2.5.1"
 NODE_VERSION="24.24.0"
-ROOTFS_SCHEMA_VERSION=1
+OPENCHAMBER_VERSION="2.10.2"
+ROOTFS_SCHEMA_VERSION=2
 
 mkdir -p "${DOWNLOAD_DIR}" "${WORK_DIR}"
 
@@ -80,9 +81,9 @@ build_abi_rootfs() {
 
   # Ensure standard FHS & OpenVibe runtime directories exist
   mkdir -p \
-    "${stage}/bin" "${stage}/etc" "${stage}/home/openvibe" "${stage}/lib" \
-    "${stage}/opt/opencode/bin" "${stage}/opt/openvibe-shims/bin" \
-    "${stage}/root/.local/share/opencode" \
+    "${stage}/bin" "${stage}/etc" "${stage}/etc/openchamber" "${stage}/home/openvibe" "${stage}/lib" \
+    "${stage}/opt/opencode/bin" "${stage}/opt/openvibe" "${stage}/opt/openvibe-shims/bin" \
+    "${stage}/root/.local/share/opencode" "${stage}/root/.config/openchamber" "${stage}/root/projects-private" \
     "${stage}/run/openvibe-bridge" "${stage}/run/openvibe-config" "${stage}/run/openvibe-cred" \
     "${stage}/tmp" "${stage}/usr/local/bin" "${stage}/usr/local/lib" \
     "${stage}/var/cache/npm" "${stage}/workspace" "${stage}/dev" "${stage}/proc" "${stage}/sys"
@@ -108,12 +109,75 @@ build_abi_rootfs() {
   rm -rf "${node_tmp}"
   chmod 0755 "${stage}/usr/local/bin/node"
 
-  # Install OpenVibe overlay (bridge, git-credential-openvibe, 27 exit-126 shims, npmrc, allowlist)
+  # Install @openchamber/web@${OPENCHAMBER_VERSION} offline for target ABI so mobile app needs zero runtime npm install.
+  echo "[rootfs] Installing @openchamber/web@${OPENCHAMBER_VERSION} for linux-${upstream_arch}..."
+  local host_npm
+  host_npm="$(command -v npm || true)"
+  if [[ -z "${host_npm}" ]]; then
+    echo "ERROR: npm not found on host PATH (${PATH})" >&2
+    exit 1
+  fi
+  PATH="$(dirname "${host_npm}"):/usr/local/bin:/usr/bin:/bin" "${host_npm}" install \
+    -g --prefix "${stage}/usr/local" \
+    --ignore-scripts \
+    --os=linux \
+    --cpu="${upstream_arch}" \
+    --no-fund \
+    --no-audit \
+    "@openchamber/web@${OPENCHAMBER_VERSION}"
+
+  # Trim source maps, unused voice addons, multi-arch prebuilds, and bun-pty so rootfs stays lean and single-ABI aligned.
+  local nm_dir="${stage}/usr/local/lib/node_modules"
+  find "${nm_dir}" -type f -name '*.map' -delete
+  rm -rf "${nm_dir}/@openchamber/web/node_modules/bun-pty"
+  find "${nm_dir}" -type d \( -name 'sherpa-onnx-*' -o -name 'piper-phonemize-*' -o -name '7zip-bin' \) -exec rm -rf {} +
+  local keep_prebuild="linux-${upstream_arch}"
+  while IFS= read -r -d '' prebuilds_dir; do
+    for sub in "${prebuilds_dir}"/*; do
+      [[ -e "${sub}" ]] || continue
+      if [[ "$(basename "${sub}")" != "${keep_prebuild}" ]]; then
+        rm -rf "${sub}"
+      fi
+    done
+  done < <(find "${nm_dir}" -type d -name 'prebuilds' -print0)
+  chmod 0755 "${nm_dir}/@openchamber/web/build/bin/cli.js"
+  ln -sf "../lib/node_modules/@openchamber/web/build/bin/cli.js" "${stage}/usr/local/bin/openchamber"
+
+  # Reject any wrong-arch ELF binary in stage (catch stray prebuilds early before compression)
+  python3 - "${stage}" "${upstream_arch}" <<'PY'
+import os, struct, sys
+stage, arch = sys.argv[1], sys.argv[2]
+expected = 183 if arch == "arm64" else 62  # EM_AARCH64=183, EM_X86_64=62
+bad = []
+for root, dirs, files in os.walk(stage):
+    for f in files:
+        p = os.path.join(root, f)
+        if os.path.islink(p):
+            continue
+        try:
+            with open(p, "rb") as fp:
+                hdr = fp.read(20)
+            if len(hdr) >= 20 and hdr[:4] == b"\x7fELF":
+                machine = struct.unpack("<H", hdr[18:20])[0]
+                if machine != expected:
+                    bad.append((os.path.relpath(p, stage), machine))
+        except OSError:
+            pass
+if bad:
+    print("ERROR: wrong-arch ELFs in rootfs:", bad, file=sys.stderr)
+    sys.exit(1)
+PY
+
+  # Install OpenVibe overlay (bridge, android-shim.cjs, OpenChamber policy, shims, npmrc, allowlist)
   cp -a "${OVERLAY_DIR}/." "${stage}/"
   chmod 0755 "${stage}/opt/opencode/bin/openvibe-opencode-bridge.mjs"
   chmod 0755 "${stage}/opt/openvibe-shims/git-credential-openvibe"
   chmod 0755 "${stage}/opt/openvibe-shims/bin/"*
-  chmod 0644 "${stage}/etc/npmrc" "${stage}/etc/pip-openvibe-pure-allowlist.txt"
+  chmod 0644 \
+    "${stage}/opt/openvibe/android-shim.cjs" \
+    "${stage}/etc/openchamber/policy.json" \
+    "${stage}/etc/npmrc" \
+    "${stage}/etc/pip-openvibe-pure-allowlist.txt"
 
   # Configure Debian PEP 668 compatibility + default binary wheels policy
   printf "PIP_BREAK_SYSTEM_PACKAGES=1\nPIP_ONLY_BINARY=:all:\n" > "${stage}/etc/environment"
@@ -155,6 +219,7 @@ build_abi_rootfs() {
   "abi": "${android_abi}",
   "opencode_bundled_version": "${OPENCODE_VERSION}",
   "node_bundled_version": "${NODE_VERSION}",
+  "openchamber_bundled_version": "${OPENCHAMBER_VERSION}",
   "uncompressed_bytes": ${uncompressed_bytes},
   "inode_count": ${inode_count},
   "compressed_sha256_hex": "${sha256_hex}",

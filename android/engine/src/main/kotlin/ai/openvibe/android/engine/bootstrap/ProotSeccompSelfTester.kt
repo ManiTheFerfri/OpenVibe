@@ -41,6 +41,7 @@ class ProotSeccompSelfTester(
         expectedOpencodeVersion: String = BUNDLED_OPENCODE_VERSION,
         stageATimeoutMs: Long = STAGE_A_TIMEOUT_MS,
         stageBTimeoutMs: Long = STAGE_B_TIMEOUT_MS,
+        rootfsSha256Hex: String = "",
         onStageProgress: (String) -> Unit = {},
     ): Result<KernelSelfTestReport> = withContext(Dispatchers.IO) {
         runCatching {
@@ -80,6 +81,26 @@ class ProotSeccompSelfTester(
             val fingerprint = Build.FINGERPRINT ?: ""
             val initialDisableSeccomp = currentPrefs.prootDisableSeccompCompat &&
                 currentPrefs.seccompTestedBuildFingerprint == fingerprint
+
+            // Fast-path cache hit: skip re-spawning 3 PRoot processes once this exact (Build.FINGERPRINT, rootfsSha256)
+            // has already been verified on this device.
+            if (rootfsSha256Hex.isNotEmpty() &&
+                currentPrefs.verifiedRootfsSha256Hex.equals(rootfsSha256Hex, ignoreCase = true) &&
+                currentPrefs.seccompTestedBuildFingerprint == fingerprint &&
+                File(rootfsDir, "opt/opencode/bin/opencode").isFile &&
+                File(rootfsDir, "usr/local/bin/node").isFile
+            ) {
+                return@runCatching KernelSelfTestReport(
+                    kernelRelease = kernelRelease,
+                    kernelMajor = major,
+                    kernelMinor = minor,
+                    kernelPatch = patch,
+                    prootNoSeccompCompat = currentPrefs.prootDisableSeccompCompat,
+                    hasHwcapCrc32 = hasCrc32,
+                    opencodeVersion = expectedOpencodeVersion,
+                    nodeCheckPassed = true,
+                )
+            }
 
             // Stage A: /bin/true + Stage B: opencode --version & node sanity check.
             // Any stage hitting SIGSYS (31 / exit 159) falls back to PROOT_NO_SECCOMP=1 once and persists it.
@@ -163,6 +184,14 @@ class ProotSeccompSelfTester(
                 timeoutMs = stageBTimeoutMs,
                 failureDetail = { "exit=${it.exitCode}, timedOut=${it.timedOut}: ${it.output}" },
             )
+
+            if (rootfsSha256Hex.isNotEmpty()) {
+                preferencesRepository.setSeccompState(
+                    disableSeccompCompat = seccompCompat,
+                    buildFingerprint = fingerprint,
+                    rootfsSha256Hex = rootfsSha256Hex,
+                )
+            }
 
             KernelSelfTestReport(
                 kernelRelease = kernelRelease,

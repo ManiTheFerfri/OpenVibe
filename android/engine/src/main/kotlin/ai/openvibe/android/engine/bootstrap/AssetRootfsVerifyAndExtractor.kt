@@ -345,8 +345,9 @@ class AssetRootfsVerifyAndExtractor(
                     safeChmod(dir, mode)
                 }
 
-                // Step 1.3.5: Synthesize guest /etc & base .gitconfig inside staging
+                // Step 1.3.5: Synthesize guest /etc & base .gitconfig inside staging, normalize symlinks
                 synthesiseBaseGuestFiles(stagingDir)
+                normalizeRuntimeSymlinks(stagingDir)
 
                 val manifest = InstalledRootfsManifest(
                     rootfsSchemaVersion = source.meta.rootfsSchemaVersion,
@@ -394,6 +395,7 @@ class AssetRootfsVerifyAndExtractor(
         userEmail: String = "openvibe@localhost",
         activeProjectUuid: String? = null,
         gitProxyRules: List<GitProxyRule> = emptyList(),
+        additionalSafeDirectories: List<String> = emptyList(),
     ) {
         val etcDir = File(rootDir, "etc").apply { mkdirs() }
         atomicIo.writeBytesBlocking(
@@ -450,11 +452,26 @@ class AssetRootfsVerifyAndExtractor(
             appendLine("\tdefaultBranch = main")
             appendLine("[core]")
             appendLine("\tautocrlf = input")
+            appendLine("\tfileMode = false")
+            appendLine("\tsymlinks = false")
+            appendLine("\tcreateObject = rename")
             appendLine("[credential]")
             appendLine("\thelper = /opt/openvibe-shims/git-credential-openvibe")
+            val safeDirs = linkedSetOf("/storage/emulated/0/OpenVibe/projects", "/root/projects-private")
             if (!activeProjectUuid.isNullOrBlank()) {
+                safeDirs += "/workspace/$activeProjectUuid"
+            }
+            for (dir in additionalSafeDirectories) {
+                val trimmed = dir.trim()
+                if (trimmed.isNotEmpty() && !trimmed.contains('*')) {
+                    safeDirs += trimmed
+                }
+            }
+            if (safeDirs.isNotEmpty()) {
                 appendLine("[safe]")
-                appendLine("\tdirectory = /workspace/$activeProjectUuid")
+                for (safeDir in safeDirs) {
+                    appendLine("\tdirectory = $safeDir")
+                }
             }
             for (rule in gitProxyRules) {
                 appendLine("[url \"http://127.0.0.1:${rule.gitProxyPort}/https/${rule.allowedHost}/\"]")
@@ -486,6 +503,48 @@ class AssetRootfsVerifyAndExtractor(
         return name to email
     }
 
+    /**
+     * Repairs symlinks whose targets accidentally baked in a staging path or `/data/user/0/<pkg>/...`
+     * prefix after extraction/upgrades, converting internal targets cleanly back to relative links.
+     */
+    fun normalizeRuntimeSymlinks(rootDir: File = rootfsDir) {
+        if (!rootDir.isDirectory) return
+        val stagingPrefix = runCatching { stagingDir.canonicalPath }.getOrDefault(stagingDir.absolutePath).trimEnd('/') + "/"
+        val rootPrefix = runCatching { rootDir.canonicalPath }.getOrDefault(rootDir.absolutePath).trimEnd('/') + "/"
+        val packageName = context.packageName
+
+        runCatching {
+            java.nio.file.Files.walk(rootDir.toPath()).use { stream ->
+                stream.forEach { entry ->
+                    if (!java.nio.file.Files.isSymbolicLink(entry)) return@forEach
+                    val rawTarget = runCatching { java.nio.file.Files.readSymbolicLink(entry).toString() }.getOrNull() ?: return@forEach
+                    val normalizedTarget = when {
+                        rawTarget.startsWith(stagingPrefix) -> {
+                            val relInsideRoot = rawTarget.removePrefix(stagingPrefix)
+                            val desiredAbs = rootDir.toPath().resolve(relInsideRoot).normalize()
+                            runCatching { entry.parent.relativize(desiredAbs).toString() }.getOrNull()
+                        }
+                        rawTarget.startsWith(rootPrefix) -> {
+                            val relInsideRoot = rawTarget.removePrefix(rootPrefix)
+                            val desiredAbs = rootDir.toPath().resolve(relInsideRoot).normalize()
+                            runCatching { entry.parent.relativize(desiredAbs).toString() }.getOrNull()
+                        }
+                        rawTarget.startsWith("/data/user/") && rawTarget.contains("/$packageName/files/") -> {
+                            rawTarget.replaceFirst(Regex("^/data/user/\\d+/"), "/data/data/")
+                        }
+                        else -> null
+                    }
+                    if (normalizedTarget != null && normalizedTarget != rawTarget) {
+                        runCatching {
+                            java.nio.file.Files.deleteIfExists(entry)
+                            Os.symlink(normalizedTarget, entry.toAbsolutePath().toString())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun readExistingValidManifest(meta: RootfsPackageMeta): InstalledRootfsManifest? {
         if (!manifestFile.isFile) return null
         val manifest = runCatching {
@@ -497,6 +556,11 @@ class AssetRootfsVerifyAndExtractor(
         val nodeBin = File(rootfsDir, "usr/local/bin/node")
         val bridgeScript = File(rootfsDir, "opt/opencode/bin/openvibe-opencode-bridge.mjs")
         if (!opencodeBin.isFile || !nodeBin.isFile || !bridgeScript.isFile) return null
+        if (meta.rootfsSchemaVersion >= 2) {
+            val openchamberCli = File(rootfsDir, "usr/local/lib/node_modules/@openchamber/web/build/bin/cli.js")
+            val androidShim = File(rootfsDir, "opt/openvibe/android-shim.cjs")
+            if (!openchamberCli.isFile || !androidShim.isFile) return null
+        }
         return manifest
     }
 

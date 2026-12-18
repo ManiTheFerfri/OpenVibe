@@ -55,9 +55,10 @@ class OpenVibeM04PipelineTests {
         for (metaFile in metaFiles) {
             val raw = assets.open("runtime/$metaFile").bufferedReader().use { it.readText() }
             val json = Json.parseToJsonElement(raw).jsonObject
-            assertEquals(1, json["rootfs_schema_version"]?.jsonPrimitive?.int)
+            assertEquals(2, json["rootfs_schema_version"]?.jsonPrimitive?.int)
             assertEquals("2.5.1", json["opencode_bundled_version"]?.jsonPrimitive?.content)
             assertEquals("24.24.0", json["node_bundled_version"]?.jsonPrimitive?.content)
+            assertEquals("2.10.2", json["openchamber_bundled_version"]?.jsonPrimitive?.content)
             assertEquals(27, json["shim_count"]?.jsonPrimitive?.int)
             assertTrue((json["uncompressed_bytes"]?.jsonPrimitive?.long ?: 0L) > 100_000_000L)
             assertEquals(64, json["compressed_sha256_hex"]?.jsonPrimitive?.content?.length)

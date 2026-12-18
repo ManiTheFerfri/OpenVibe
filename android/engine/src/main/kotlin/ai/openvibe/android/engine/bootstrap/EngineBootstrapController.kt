@@ -43,6 +43,7 @@ class EngineBootstrapController(
         val selfTestResult = selfTester.verifyKernelAndGuestRuntimes(
             rootfsDir = extractor.rootfsDir,
             expectedOpencodeVersion = manifest.opencodeBundledVersion,
+            rootfsSha256Hex = manifest.compressedSha256Hex,
             onStageProgress = { stageLabel ->
                 _state.value = BootstrapUiState.Verifying(stageLabel)
             },

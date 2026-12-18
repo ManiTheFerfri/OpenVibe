@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Disclosure
+    url: https://github.com/ManiTheFerfri/OpenVibe/security/advisories/new
+    about: Please report security issues privately through GitHub Security Advisories instead of public issues.
+  - name: Documentation & Architecture
+    url: https://github.com/ManiTheFerfri/OpenVibe#readme
+    about: Check setup, supported architectures (arm64-v8a / x86_64), and storage requirements in the README.

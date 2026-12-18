@@ -44,7 +44,10 @@ class M05RealRootfsInstrumentedTest {
             assertEquals(0, secondProgress)
 
             // Real PRoot Stage A (/bin/true) + Stage B (/opt/opencode/bin/opencode --version + /usr/local/bin/node)
-            val prefsRepo = OpenVibePreferencesRepository(context)
+            val prefsRepo = OpenVibePreferencesRepository(
+                context = context,
+                file = File(testRoot, "datastore/prefs.preferences_pb"),
+            )
             val selfTester = ProotSeccompSelfTester(
                 context = context,
                 preferencesRepository = prefsRepo,

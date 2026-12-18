@@ -182,6 +182,14 @@ def check_rootfs(tar_zst: Path, abi: str, llvm_readelf: str, tmp_root: Path) -> 
     if not meta_path.is_file():
         raise AssertionError(f"Missing sibling metadata file for {tar_zst.name}: {meta_path}")
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if meta.get("rootfs_schema_version") != 2:
+        raise AssertionError(
+            f"{meta_path.name}: expected rootfs_schema_version=2, got {meta.get('rootfs_schema_version')}"
+        )
+    if meta.get("openchamber_bundled_version") != "2.10.2":
+        raise AssertionError(
+            f"{meta_path.name}: expected openchamber_bundled_version='2.10.2', got {meta.get('openchamber_bundled_version')}"
+        )
     actual_sha = hashlib.sha256(tar_zst.read_bytes()).hexdigest()
     if meta.get("compressed_sha256_hex") != actual_sha:
         raise AssertionError(
@@ -208,8 +216,12 @@ def check_rootfs(tar_zst: Path, abi: str, llvm_readelf: str, tmp_root: Path) -> 
     for required in [
         "opt/opencode/bin/opencode",
         "opt/opencode/bin/openvibe-opencode-bridge.mjs",
+        "opt/openvibe/android-shim.cjs",
         "opt/openvibe-shims/git-credential-openvibe",
+        "etc/openchamber/policy.json",
         "usr/local/bin/node",
+        "usr/local/lib/node_modules/@openchamber/web/build/bin/cli.js",
+        "usr/local/lib/node_modules/@openchamber/web/dist/mobile.html",
         "etc/npmrc",
         "etc/pip-openvibe-pure-allowlist.txt",
         "etc/pip.conf",

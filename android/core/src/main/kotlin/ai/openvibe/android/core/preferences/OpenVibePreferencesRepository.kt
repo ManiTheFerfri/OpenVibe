@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /** Authoritative 7-profile API routing selector (Section 3.7 & Section 8.3.1). */
 enum class ApiProfile(val prefValue: String) {
@@ -61,6 +62,12 @@ data class OpenVibePreferences(
     val editorFontSizeSp: Float = 13.5f,
     val editorAutoSaveIdle: Boolean = true,
     val oemAutostartAcknowledged: Boolean = false,
+    val verifiedRootfsSha256Hex: String = "",
+    val autoOpenOpenChamber: Boolean = true,
+    val keepScreenAwake: Boolean = false,
+    val activeWorkspaceHostPath: String = OpenVibePreferencesRepository.DEFAULT_PHONE_WORKSPACE_PATH,
+    val recentWorkspacePathsJson: String = "[]",
+    val activeChamberTargetId: String = "local",
 )
 
 /**
@@ -72,12 +79,7 @@ class OpenVibePreferencesRepository(
     private val totalRamBytesProvider: () -> Long,
 ) {
     constructor(context: Context, file: File = File(File(context.filesDir, "datastore"), DATASTORE_FILENAME)) : this(
-        dataStore = PreferenceDataStoreFactory.create(
-            produceFile = {
-                file.parentFile?.mkdirs()
-                file
-            },
-        ),
+        dataStore = sharedDataStoreFor(file),
         totalRamBytesProvider = {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val memInfo = ActivityManager.MemoryInfo()
@@ -107,6 +109,12 @@ class OpenVibePreferencesRepository(
             editorFontSizeSp = (prefs[KEY_EDITOR_FONT_SIZE_SP] ?: 13.5f).coerceIn(10.0f, 22.0f),
             editorAutoSaveIdle = prefs[KEY_EDITOR_AUTO_SAVE_IDLE] ?: true,
             oemAutostartAcknowledged = prefs[KEY_OEM_AUTOSTART_ACKNOWLEDGED] ?: false,
+            verifiedRootfsSha256Hex = prefs[KEY_VERIFIED_ROOTFS_SHA256] ?: "",
+            autoOpenOpenChamber = prefs[KEY_AUTO_OPEN_OPENCHAMBER] ?: true,
+            keepScreenAwake = prefs[KEY_KEEP_SCREEN_AWAKE] ?: false,
+            activeWorkspaceHostPath = prefs[KEY_ACTIVE_WORKSPACE_HOST_PATH] ?: DEFAULT_PHONE_WORKSPACE_PATH,
+            recentWorkspacePathsJson = prefs[KEY_RECENT_WORKSPACE_PATHS_JSON] ?: "[]",
+            activeChamberTargetId = prefs[KEY_ACTIVE_CHAMBER_TARGET_ID] ?: "local",
         )
     }
 
@@ -148,11 +156,40 @@ class OpenVibePreferencesRepository(
         dataStore.edit { it[KEY_LOCKSCREEN_REDACTED_NOTIFICATIONS] = redacted }
     }
 
-    suspend fun setSeccompState(disableSeccompCompat: Boolean, buildFingerprint: String) {
+    suspend fun setSeccompState(
+        disableSeccompCompat: Boolean,
+        buildFingerprint: String,
+        rootfsSha256Hex: String = "",
+    ) {
         dataStore.edit {
             it[KEY_PROOT_DISABLE_SECCOMP_COMPAT] = disableSeccompCompat
             it[KEY_SECCOMP_TESTED_BUILD_FINGERPRINT] = buildFingerprint
+            if (rootfsSha256Hex.isNotEmpty()) {
+                it[KEY_VERIFIED_ROOTFS_SHA256] = rootfsSha256Hex
+            }
         }
+    }
+
+    suspend fun setAutoOpenOpenChamber(enabled: Boolean) {
+        dataStore.edit { it[KEY_AUTO_OPEN_OPENCHAMBER] = enabled }
+    }
+
+    suspend fun setKeepScreenAwake(enabled: Boolean) {
+        dataStore.edit { it[KEY_KEEP_SCREEN_AWAKE] = enabled }
+    }
+
+    suspend fun setActiveWorkspaceHostPath(path: String) {
+        val clean = path.trim().ifEmpty { DEFAULT_PHONE_WORKSPACE_PATH }
+        dataStore.edit { it[KEY_ACTIVE_WORKSPACE_HOST_PATH] = clean }
+    }
+
+    suspend fun setRecentWorkspacePathsJson(json: String) {
+        dataStore.edit { it[KEY_RECENT_WORKSPACE_PATHS_JSON] = json }
+    }
+
+    suspend fun setActiveChamberTargetId(targetId: String) {
+        val clean = targetId.trim().ifEmpty { "local" }
+        dataStore.edit { it[KEY_ACTIVE_CHAMBER_TARGET_ID] = clean }
     }
 
     suspend fun setLastProcessedExitInfoTimestampMs(timestampMs: Long) {
@@ -180,6 +217,7 @@ class OpenVibePreferencesRepository(
     companion object Key : DependencyKey<OpenVibePreferencesRepository> {
         const val DATASTORE_FILENAME = "openvibe_preferences.preferences_pb"
         const val EIGHT_GIB_BYTES = 8L * 1024L * 1024L * 1024L
+        const val DEFAULT_PHONE_WORKSPACE_PATH = "/storage/emulated/0/OpenVibe/projects"
 
         private val KEY_API_PROFILE = stringPreferencesKey("pref_api_profile")
         private val KEY_ACTIVE_MODEL_ID = stringPreferencesKey("pref_active_model_id")
@@ -196,9 +234,29 @@ class OpenVibePreferencesRepository(
         private val KEY_EDITOR_FONT_SIZE_SP = floatPreferencesKey("pref_editor_font_size_sp")
         private val KEY_EDITOR_AUTO_SAVE_IDLE = booleanPreferencesKey("pref_editor_auto_save_idle")
         private val KEY_OEM_AUTOSTART_ACKNOWLEDGED = booleanPreferencesKey("pref_oem_autostart_acknowledged")
+        private val KEY_VERIFIED_ROOTFS_SHA256 = stringPreferencesKey("pref_verified_rootfs_sha256")
+        private val KEY_AUTO_OPEN_OPENCHAMBER = booleanPreferencesKey("pref_auto_open_openchamber")
+        private val KEY_KEEP_SCREEN_AWAKE = booleanPreferencesKey("pref_keep_screen_awake")
+        private val KEY_ACTIVE_WORKSPACE_HOST_PATH = stringPreferencesKey("pref_active_workspace_host_path")
+        private val KEY_RECENT_WORKSPACE_PATHS_JSON = stringPreferencesKey("pref_recent_workspace_paths_json")
+        private val KEY_ACTIVE_CHAMBER_TARGET_ID = stringPreferencesKey("pref_active_chamber_target_id")
 
         override val liveValue: OpenVibePreferencesRepository by lazy {
             OpenVibePreferencesRepository(dependency(AppContext).applicationContext)
+        }
+
+        private val dataStoresByPath = ConcurrentHashMap<String, DataStore<Preferences>>()
+
+        private fun sharedDataStoreFor(file: File): DataStore<Preferences> {
+            val canonical = runCatching { file.canonicalFile }.getOrElse { file.absoluteFile }
+            return dataStoresByPath.computeIfAbsent(canonical.path) {
+                PreferenceDataStoreFactory.create(
+                    produceFile = {
+                        canonical.parentFile?.mkdirs()
+                        canonical
+                    },
+                )
+            }
         }
     }
 }

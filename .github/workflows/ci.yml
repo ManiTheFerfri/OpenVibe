@@ -1,0 +1,158 @@
+name: OpenVibe CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-lint-and-policy:
+    name: Policy, Unit Tests & Lint
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Verify commit version-bump discipline (>5 changed lines)
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          BASE_SHA="${{ github.event.pull_request.base.sha || github.event.before }}"
+          HEAD_SHA="${{ github.sha }}"
+          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            echo "Skipping version-bump check (no valid base commit in checkout)."
+            exit 0
+          fi
+          CHANGED_LINES=$(git diff --numstat "$BASE_SHA" "$HEAD_SHA" -- ':!android/gradle.properties' | awk '
+            $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { total += $1 + $2 }
+            END { print total + 0 }
+          ')
+          echo "Changed lines outside android/gradle.properties: $CHANGED_LINES"
+          if [ "$CHANGED_LINES" -le 5 ]; then
+            echo "Change size <= 5 lines; version bump optional."
+            exit 0
+          fi
+          OLD_CODE=$(git show "$BASE_SHA:android/gradle.properties" | awk -F= '/^OPENVIBE_VERSION_CODE=/{print $2}' | tr -d '[:space:]')
+          NEW_CODE=$(awk -F= '/^OPENVIBE_VERSION_CODE=/{print $2}' android/gradle.properties | tr -d '[:space:]')
+          OLD_NAME=$(git show "$BASE_SHA:android/gradle.properties" | awk -F= '/^OPENVIBE_VERSION_NAME=/{print $2}' | tr -d '[:space:]')
+          NEW_NAME=$(awk -F= '/^OPENVIBE_VERSION_NAME=/{print $2}' android/gradle.properties | tr -d '[:space:]')
+          echo "OPENVIBE_VERSION_CODE: $OLD_CODE -> $NEW_CODE"
+          echo "OPENVIBE_VERSION_NAME: $OLD_NAME -> $NEW_NAME"
+          if [ -z "$OLD_CODE" ] || [ -z "$NEW_CODE" ] || [ "$NEW_CODE" -le "$OLD_CODE" ]; then
+            echo "ERROR: Commits changing >5 lines must increment OPENVIBE_VERSION_CODE in android/gradle.properties." >&2
+            exit 1
+          fi
+          if [ "$OLD_NAME" = "$NEW_NAME" ]; then
+            echo "ERROR: Commits changing >5 lines must also bump OPENVIBE_VERSION_NAME in android/gradle.properties." >&2
+            exit 1
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify zero @DeclaredStub & run module unit tests
+        working-directory: android
+        run: |
+          ./gradlew \
+            :verifyNoDeclaredStubs \
+            :core:testDebugUnitTest \
+            :server:testDebugUnitTest \
+            :workspace:testDebugUnitTest \
+            :engine:testDebugUnitTest \
+            :resilience:testDebugUnitTest \
+            :recovery:testDebugUnitTest \
+            :updater:testDebugUnitTest \
+            :app:testEmulatorDevDebugUnitTest \
+            --no-daemon --no-parallel --max-workers=2 --console=plain
+
+      - name: Run Android Lint & verify androidTest compilation
+        working-directory: android
+        run: |
+          ./gradlew \
+            :app:lintEmulatorDevDebug \
+            :app:lintArm64Release \
+            :core:assembleDebugAndroidTest \
+            :workspace:assembleDebugAndroidTest \
+            :engine:assembleDebugAndroidTest \
+            :app:assembleEmulatorDevDebugAndroidTest \
+            --no-daemon --no-parallel --max-workers=2 --console=plain
+
+  rootfs-and-apk-gate:
+    name: Rootfs v2 Build, 16-KB ELF Gate & APKs
+    runs-on: ubuntu-24.04
+    needs: unit-lint-and-policy
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24 & JDK 17
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Debian rootfs & qemu dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mmdebstrap qemu-user-static binfmt-support zstd xz-utils python3 llvm
+
+      - name: Restore cached rootfs archives
+        id: rootfs-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/app/src/arm64/assets/runtime/rootfs-arm64-v8a.tar.zst
+            android/app/src/arm64/assets/runtime/rootfs-arm64-v8a.meta
+            android/app/src/emulatorDev/assets/runtime/rootfs-x86_64.tar.zst
+            android/app/src/emulatorDev/assets/runtime/rootfs-x86_64.meta
+          key: rootfs-v2-${{ hashFiles('rootfs-builder/**') }}
+
+      - name: Build bundled Debian rootfs + @openchamber/web@2.10.2
+        if: steps.rootfs-cache.outputs.cache-hit != 'true'
+        run: |
+          chmod +x rootfs-builder/build_rootfs.sh
+          sudo env "PATH=$PATH" OPENVIBE_ROOTFS_CACHE=/tmp/rootfs-cache ./rootfs-builder/build_rootfs.sh all
+          sudo chown -R "$USER:$USER" android/app/src/arm64/assets/runtime android/app/src/emulatorDev/assets/runtime
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build APKs & run M04 16-KB ELF + DOC-01 verification gate
+        working-directory: android
+        run: |
+          ./gradlew \
+            :app:assembleArm64Release \
+            :app:assembleEmulatorDevRelease \
+            :app:assembleEmulatorDevDebug \
+            :app:verify16KbElfAlignment \
+            --no-daemon --no-parallel --max-workers=2 --console=plain
+
+      - name: Upload CI APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: openvibe-ci-apks
+          retention-days: 14
+          path: |
+            android/app/build/outputs/apk/arm64/release/*.apk
+            android/app/build/outputs/apk/emulatorDev/release/*.apk
+            android/app/build/outputs/apk/emulatorDev/debug/*.apk

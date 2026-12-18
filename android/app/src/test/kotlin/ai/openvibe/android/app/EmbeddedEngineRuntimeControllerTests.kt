@@ -53,9 +53,13 @@ class EmbeddedEngineRuntimeControllerTests {
         val rootfs = extractor.rootfsDir.apply { mkdirs() }
         File(rootfs, "opt/opencode/bin").mkdirs()
         File(rootfs, "usr/local/bin").mkdirs()
+        File(rootfs, "opt/openvibe").mkdirs()
+        File(rootfs, "usr/local/lib/node_modules/@openchamber/web/build/bin").mkdirs()
         File(rootfs, "opt/opencode/bin/opencode").writeText("stub")
         File(rootfs, "usr/local/bin/node").writeText("stub")
         File(rootfs, "opt/opencode/bin/openvibe-opencode-bridge.mjs").writeText("stub")
+        File(rootfs, "opt/openvibe/android-shim.cjs").writeText("stub")
+        File(rootfs, "usr/local/lib/node_modules/@openchamber/web/build/bin/cli.js").writeText("stub")
 
         val installed = InstalledRootfsManifest(
             rootfsSchemaVersion = meta.rootfsSchemaVersion,

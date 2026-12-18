@@ -117,7 +117,7 @@ class OpenCodeApplication : Application(), Configuration.Provider {
                 pinnedPublicKeyB64 = BuildConfig.OPENVIBE_UPDATE_PUBKEY_B64,
                 repoSlug = BuildConfig.OPENVIBE_REPO_SLUG,
                 installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
-                installedRootfsSchemaVersion = UpdateSignatureVerifier.SUPPORTED_SCHEMA_VERSION,
+                installedRootfsSchemaVersion = 2,
             )
         }
         // Cold-start invariant: restore persisted workspace lock state synchronously (< 1 ms)
@@ -215,6 +215,19 @@ class OpenCodeApplication : Application(), Configuration.Provider {
                 preferencesRepository = dependency(OpenVibePreferencesRepository),
                 clock = dependency(MonotonicClock),
             ).reconcileOrRunMigrationInFgs()
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!started) return
+        @Suppress("DEPRECATION")
+        val shouldTrim = level >= TRIM_MEMORY_BACKGROUND || level == TRIM_MEMORY_RUNNING_LOW
+        if (shouldTrim) {
+            runCatching {
+                val coordinator = dependency(ai.openvibe.android.app.OpenVibeEngineCoordinator)
+                coordinator.trimInactiveWebViews("local")
+            }
         }
     }
 }

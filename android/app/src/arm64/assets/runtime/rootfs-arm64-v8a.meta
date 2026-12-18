@@ -1,10 +1,11 @@
 {
-  "rootfs_schema_version": 1,
+  "rootfs_schema_version": 2,
   "abi": "arm64-v8a",
   "opencode_bundled_version": "2.5.1",
   "node_bundled_version": "24.24.0",
-  "uncompressed_bytes": 674670728,
-  "inode_count": 11469,
-  "compressed_sha256_hex": "88fb1cd4ed888ef8fac33697bb7d7b993d2e4b7e4f83abeedb776df7fb6200bb",
+  "openchamber_bundled_version": "2.10.2",
+  "uncompressed_bytes": 922170253,
+  "inode_count": 27085,
+  "compressed_sha256_hex": "5062e6621835d242b19e9cde4f6326776bd73551ca11248c33ad951001b90788",
   "shim_count": 27
 }

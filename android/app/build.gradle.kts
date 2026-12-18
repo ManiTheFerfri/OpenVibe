@@ -58,7 +58,22 @@ android {
             keepDebugSymbols += setOf("**/libproot_loader.so", "**/libproot_loader32.so")
         }
     }
-    // The release bundle is built unsigned; android-release.yml signs it with the Play upload key.
+    // Release builds are signed cleanly when OPENVIBE_KEYSTORE_PATH is configured (CI / phone release signing).
+    signingConfigs {
+        create("release") {
+            val keystorePath = providers.environmentVariable("OPENVIBE_KEYSTORE_PATH").orNull
+                ?: providers.gradleProperty("OPENVIBE_KEYSTORE_PATH").orNull
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = providers.environmentVariable("OPENVIBE_KEYSTORE_PASSWORD").orNull
+                    ?: providers.gradleProperty("OPENVIBE_KEYSTORE_PASSWORD").orNull
+                keyAlias = providers.environmentVariable("OPENVIBE_KEY_ALIAS").orNull
+                    ?: providers.gradleProperty("OPENVIBE_KEY_ALIAS").orNull
+                keyPassword = providers.environmentVariable("OPENVIBE_KEY_PASSWORD").orNull
+                    ?: providers.gradleProperty("OPENVIBE_KEY_PASSWORD").orNull
+            }
+        }
+    }
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
@@ -70,6 +85,11 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            val keystorePath = providers.environmentVariable("OPENVIBE_KEYSTORE_PATH").orNull
+                ?: providers.gradleProperty("OPENVIBE_KEYSTORE_PATH").orNull
+            if (!keystorePath.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         create("benchmark") {
             initWith(getByName("release"))
@@ -119,6 +139,7 @@ dependencies {
     implementation(libs.androidx.navigation3.ui)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.work.runtime)
+    implementation(libs.androidx.webkit)
     debugImplementation(libs.compose.ui.tooling)
     // TestIsolationGuard, WireFixture and the network block (see AGENTS.md "Tests").
     testImplementation(testFixtures(project(":server")))
@@ -163,8 +184,9 @@ abstract class Verify16KbElfAlignmentTask : DefaultTask() {
             dir.walkTopDown().filter { it.isFile && it.extension == "apk" }.toList()
         }.distinct().sortedBy { it.name }
         require(apks.isNotEmpty()) { "No built APKs found to verify 16-KB ELF alignment." }
+        val pythonExe = if (System.getProperty("os.name").lowercase().contains("win")) "python" else "python3"
         val cmd = mutableListOf(
-            "python",
+            pythonExe,
             verifierScript.get().asFile.absolutePath,
             "--rootfs-dir",
             srcRootDir.get().asFile.absolutePath,
@@ -183,10 +205,11 @@ abstract class Verify16KbElfAlignmentTask : DefaultTask() {
 }
 
 tasks.register<Verify16KbElfAlignmentTask>("verify16KbElfAlignment") {
-    dependsOn(":verifyNoDeclaredStubs", "assembleEmulatorDevDebug", "assembleArm64Release")
+    dependsOn(":verifyNoDeclaredStubs", "assembleEmulatorDevDebug", "assembleArm64Release", "assembleEmulatorDevRelease")
     apkDirectories.from(
         layout.buildDirectory.dir("outputs/apk/emulatorDev/debug"),
         layout.buildDirectory.dir("outputs/apk/arm64/release"),
+        layout.buildDirectory.dir("outputs/apk/emulatorDev/release"),
     )
     srcRootDir.set(layout.projectDirectory.dir("src"))
     guardrailsFile.set(layout.projectDirectory.file("src/main/assets/guardrails/OPENVIBE_RUNTIME_RULES.md"))

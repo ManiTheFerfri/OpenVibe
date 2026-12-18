@@ -1,0 +1,62 @@
+name: Bug Report
+description: Report a crash, engine boot error, UI glitch, or storage issue in OpenVibe
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for reporting an issue! Please fill in your device and engine details so we can reproduce and fix it quickly.
+  - type: input
+    id: app_version
+    attributes:
+      label: OpenVibe Version
+      description: Version shown in Settings (e.g. 0.1.2 (3))
+      placeholder: "0.1.2 (3)"
+    validations:
+      required: true
+  - type: input
+    id: device_android
+    attributes:
+      label: Device, Android Version & Architecture
+      description: e.g. Pixel 8 / Android 15 / arm64-v8a
+      placeholder: "OnePlus 9 / Android 14 / arm64-v8a"
+    validations:
+      required: true
+  - type: input
+    id: kernel
+    attributes:
+      label: Linux Kernel Release (if engine-related)
+      description: Visible in OpenVibe Settings or `uname -r`
+      placeholder: "4.14.190-perf / 5.10.x / 6.1.x"
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Chamber Mode & Workspace Type
+      options:
+        - Local Engine - Default (/storage/emulated/0/OpenVibe/projects)
+        - Local Engine - Custom Phone Folder
+        - Local Engine - Private Guest Sandbox (~/projects-private)
+        - Remote OpenChamber Server
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open OpenVibe
+        2. Tap ...
+        3. Observe ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Engine Logs / Stack Trace
+      description: Paste output from the "Logs" toggle on Home or `adb logcat`.
+      render: text

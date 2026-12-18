@@ -90,7 +90,7 @@ class M05BootstrapTests {
 
     private fun makeMeta(shaHex: String, uncompressedBytes: Long = 1_000_000L): RootfsPackageMeta =
         RootfsPackageMeta(
-            rootfsSchemaVersion = 1,
+            rootfsSchemaVersion = 2,
             abi = "x86_64",
             opencodeBundledVersion = "2.5.1",
             nodeBundledVersion = "24.24.0",
@@ -369,6 +369,8 @@ class M05BootstrapTests {
                 TarSpec.Regular("opt/opencode/bin/opencode", "oc".toByteArray(), mode = 0x1ED),
                 TarSpec.Regular("usr/local/bin/node", "nd".toByteArray(), mode = 0x1ED),
                 TarSpec.Regular("opt/opencode/bin/openvibe-opencode-bridge.mjs", "// bridge\n".toByteArray()),
+                TarSpec.Regular("opt/openvibe/android-shim.cjs", "// shim\n".toByteArray()),
+                TarSpec.Regular("usr/local/lib/node_modules/@openchamber/web/build/bin/cli.js", "// cli\n".toByteArray(), mode = 0x1ED),
             ),
         )
         val extractor = AssetRootfsVerifyAndExtractor(

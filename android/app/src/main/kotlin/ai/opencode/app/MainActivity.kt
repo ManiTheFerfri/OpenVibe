@@ -92,10 +92,12 @@ class MainActivity : ComponentActivity() {
         }
         // Debug lab hooks run before anything reads the store.
         if (savedInstanceState == null) LabLaunch.apply(intent)
-        // The transcript cache decodes off the main thread; the store's first read takes it.
-        dependency(TranscriptCachePersistence).prefetch()
         // The window's store: the first window's, or a further window's on its own session.
         root.resolve(this, RootStore.target(intent, savedInstanceState))
+        // The transcript cache decodes off the main thread when legacy native UI is used.
+        if (!store.state.embeddedLocalMode) {
+            dependency(TranscriptCachePersistence).prefetch()
+        }
         val splash = installSplashScreen()
         LaunchBloomController.start()
         splash.setKeepOnScreenCondition { LaunchBloomController.keepsCover(store.state.isColdLaunchContentReady) }

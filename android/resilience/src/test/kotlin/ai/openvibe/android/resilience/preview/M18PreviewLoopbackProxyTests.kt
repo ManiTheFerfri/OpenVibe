@@ -165,6 +165,11 @@ class M18PreviewLoopbackProxyTests {
             while (running.get() && !ipv6Server.isClosed) {
                 val sock = runCatching { ipv6Server.accept() }.getOrNull() ?: break
                 sock.use { s ->
+                    val reader = BufferedReader(InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII))
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
                     val out = s.getOutputStream()
                     val body = "IPV6_VITE_OK".toByteArray(StandardCharsets.UTF_8)
                     out.write(
