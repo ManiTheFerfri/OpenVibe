@@ -202,3 +202,8 @@ tasks.configureEach {
         dependsOn(":verifyNoDeclaredStubs")
     }
 }
+
+tasks.withType<Test>().configureEach {
+    // Isolate Robolectric SecurityProvider initialization from plain JUnit4 SunJCE / ECDSA tests.
+    forkEvery = 1
+}

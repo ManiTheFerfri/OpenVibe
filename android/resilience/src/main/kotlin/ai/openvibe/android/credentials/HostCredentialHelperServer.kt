@@ -99,6 +99,12 @@ class HostCredentialHelperServer(
     private val activeGitGrantsByToken = ConcurrentHashMap<String, ActiveGitProxyGrant>()
     private val activeSshGrantsByKey = ConcurrentHashMap<String, ActiveSshSigningGrant>()
 
+    @Volatile
+    var approvalListener: ((CredentialGrantApprovalRequest) -> Unit)? = onApprovalRequested
+
+    @Volatile
+    var activeProjectUuidLookup: () -> String = activeProjectUuidProvider
+
     private val _pendingApprovals = MutableStateFlow<List<CredentialGrantApprovalRequest>>(emptyList())
     val pendingApprovals: StateFlow<List<CredentialGrantApprovalRequest>> = _pendingApprovals.asStateFlow()
 
@@ -345,7 +351,7 @@ class HostCredentialHelperServer(
             return deniedResponse("UNSUPPORTED_OP").toString()
         }
         val projectUuid = reqObj["project_uuid"]?.jsonPrimitive?.contentOrNull
-            ?.takeIf { it.isNotBlank() } ?: activeProjectUuidProvider()
+            ?.takeIf { it.isNotBlank() } ?: activeProjectUuidLookup()
         val host = reqObj["target_https_host"]?.jsonPrimitive?.contentOrNull
             ?.takeIf { it.isNotBlank() }
             ?: reqObj["host"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -414,7 +420,7 @@ class HostCredentialHelperServer(
         val deferred = CompletableDeferred<Boolean>()
         pendingApprovalsById[requestId] = PendingApprovalEntry(req, deferred)
         publishPendingApprovals()
-        onApprovalRequested?.invoke(req)
+        approvalListener?.invoke(req)
 
         val result = withTimeoutOrNull(approvalTimeoutMs) {
             deferred.await()
@@ -470,7 +476,7 @@ class HostCredentialHelperServer(
     companion object Key : DependencyKey<HostCredentialHelperServer> {
         override val liveValue: HostCredentialHelperServer by lazy {
             HostCredentialHelperServer(
-                filesDir = dependency(AppContext).filesDir,
+                filesDir = File(dependency(AppContext).filesDir, "openvibe"),
                 catalogStore = dependency(CredentialVaultCatalogStore),
             )
         }

@@ -21,6 +21,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
 import android.os.Process
+import java.io.File
 import androidx.core.content.ContextCompat
 import androidx.core.os.UserManagerCompat
 import androidx.work.Configuration
@@ -208,7 +209,7 @@ class OpenCodeApplication : Application(), Configuration.Provider {
         EngineControlBridge.postUpdateMigrationHandler = {
             PostUpdateMigrationOrchestrator(
                 context = applicationContext,
-                filesDir = filesDir,
+                filesDir = File(filesDir, "openvibe"),
                 updateStateDao = dependency(OpenVibeCoreDatabase).autonomousUpdateStateDao(),
                 lockCoordinator = workspaceLocks,
                 preferencesRepository = dependency(OpenVibePreferencesRepository),

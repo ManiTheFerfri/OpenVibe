@@ -308,6 +308,9 @@ class WorkspaceLockCoordinator(
     }
 
     companion object Key : DependencyKey<WorkspaceLockCoordinator> {
+        @Volatile
+        var activeDirtyTabSource: DirtyTabFlushSource? = null
+
         override val liveValue: WorkspaceLockCoordinator by lazy {
             val app = dependency(AppContext)
             val clock = dependency(MonotonicClock)
@@ -319,6 +322,12 @@ class WorkspaceLockCoordinator(
             WorkspaceLockCoordinator(
                 lockStore = store,
                 pauseReconciler = PauseAndEditReconciler(app.filesDir, clock),
+                preTurnGate = EditorBufferPreTurnGate(
+                    clock = clock,
+                    flushSource = DirtyTabFlushSource { projectUuid ->
+                        activeDirtyTabSource?.dirtyTabsForProject(projectUuid).orEmpty()
+                    },
+                ),
                 clock = clock,
             )
         }

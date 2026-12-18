@@ -163,6 +163,7 @@ fun EmbeddedWorkspaceShell(
     val lmkdCoordinator = remember { dependency(LmkdRecoveryCoordinator) }
     val lmkdSnapshot by lmkdCoordinator.snapshot.collectAsState()
     val monotonicClock = remember { dependency(MonotonicClock) }
+    val runtimeController = remember { dependency(EmbeddedEngineRuntimeController) }
     val permissionCoordinator = remember(monotonicClock) {
         PermissionDecisionCoordinator(
             clock = monotonicClock,
@@ -174,7 +175,8 @@ fun EmbeddedWorkspaceShell(
     val promptFieldState = rememberTextFieldState()
     var useOpenVibeTimeline by rememberSaveable { mutableStateOf(false) }
     var permissionSeenAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
-    var activeInterceptor by remember { mutableStateOf<HostResilienceInterceptor?>(null) }
+    val activeInterceptor by runtimeController.activeInterceptor.collectAsState()
+    val pendingCredentialGrants by runtimeController.pendingCredentialGrants.collectAsState()
     val pendingDuplicateHolds by (activeInterceptor?.pendingDuplicateHolds
         ?.collectAsState()
         ?: remember { mutableStateOf<List<DuplicateToolHoldRequest>>(emptyList()) })
@@ -198,6 +200,30 @@ fun EmbeddedWorkspaceShell(
 
     DisposableEffect(previewProxy) {
         onDispose { previewProxy.stop() }
+    }
+
+    DisposableEffect(editorManager) {
+        WorkspaceLockCoordinator.activeDirtyTabSource = editorManager
+        onDispose {
+            if (WorkspaceLockCoordinator.activeDirtyTabSource === editorManager) {
+                WorkspaceLockCoordinator.activeDirtyTabSource = null
+            }
+        }
+    }
+
+    LaunchedEffect(runtimeController) {
+        withContext(Dispatchers.IO) {
+            runtimeController.bootstrapIfNeeded()
+        }
+    }
+
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == WorkspaceTab.PREVIEW) {
+            val snapText = terminalParser.snapshot().lines.joinToString("\n") { it.plainText }
+            if (snapText.isNotBlank()) {
+                portScanner.ingestToolOutput(snapText)
+            }
+        }
     }
 
     LaunchedEffect(context) {
@@ -249,13 +275,19 @@ fun EmbeddedWorkspaceShell(
         activeProject = project
         showProjectPicker = false
         scope.launch {
-            runCatching {
-                ContextCompat.startForegroundService(context, EngineForegroundService.startServiceIntent(context))
+            runtimeController.launchProject(
+                projectUuid = project.projectUuid,
+                projectDisplayName = project.displayName,
+            ).onSuccess { server ->
+                store.send(AppFeature.Action.EmbeddedServerSelected(server))
+            }.onFailure { err ->
+                banners = (banners + TopBannerUiModel(
+                    id = "engine_boot_err_${System.currentTimeMillis()}",
+                    severity = ai.openvibe.android.ui.state.TopBannerSeverity.LMKD_CRASH_RECOVERY,
+                    title = "Engine Boot Error",
+                    detail = err.message ?: "Unable to start embedded OpenCode engine",
+                )).toImmutableList()
             }
-            val server = OpenCodeServer.embeddedLocalServer(
-                password = ProotCommandSpecificationBuilder.generate256BitBase64UrlSecret(),
-            )
-            store.send(AppFeature.Action.EmbeddedServerSelected(server))
         }
     }
 
@@ -329,9 +361,11 @@ fun EmbeddedWorkspaceShell(
                 ThermalDeviceState.NOMINAL_COOL -> ThermalWarningUiState.Hidden
             }
         }
+        val activeCredGrant = pendingCredentialGrants.firstOrNull()
         val hasSystemOverlayBanner = networkBannerUi !is NetworkResilienceUiState.Hidden ||
             thermalBannerUi !is ThermalWarningUiState.Hidden ||
-            lmkdSnapshot.state != LmkdRecoveryState.MONITORING_HEALTHY
+            lmkdSnapshot.state != LmkdRecoveryState.MONITORING_HEALTHY ||
+            activeCredGrant != null
 
         Column(modifier.fillMaxSize()) {
             if (hasSystemOverlayBanner) {
@@ -341,6 +375,48 @@ fun EmbeddedWorkspaceShell(
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (activeCredGrant != null) {
+                        androidx.compose.material3.Surface(
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                            color = ai.opencode.core.ui.OpenCodeTheme.colors.groupedCard,
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.5.dp,
+                                ai.opencode.core.ui.OpenCodeTheme.colors.accent,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("openvibe_cred_grant_approval_card"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Credential Broker Request · ${activeCredGrant.targetHost} (${activeCredGrant.kind.name})",
+                                    style = ai.opencode.core.ui.OpenCodeTextStyles.subheadline,
+                                    color = ai.opencode.core.ui.OpenCodeTheme.colors.strongText,
+                                )
+                                Text(
+                                    text = "${activeCredGrant.credLabel} · ${activeCredGrant.repoPath}",
+                                    style = ai.opencode.core.ui.OpenCodeTextStyles.caption1,
+                                    color = ai.opencode.core.ui.OpenCodeTheme.colors.secondaryText,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { runtimeController.resolveCredentialGrant(activeCredGrant.requestId, approved = false) },
+                                        modifier = Modifier.weight(1f).heightIn(min = UiHarnessConstants.MIN_TOUCH_TARGET_DP),
+                                    ) { Text("Deny") }
+                                    androidx.compose.material3.Button(
+                                        onClick = { runtimeController.resolveCredentialGrant(activeCredGrant.requestId, approved = true) },
+                                        modifier = Modifier.weight(1f).heightIn(min = UiHarnessConstants.MIN_TOUCH_TARGET_DP),
+                                    ) { Text("Approve 10m") }
+                                }
+                            }
+                        }
+                    }
                     NetworkBackoffAndFreezeBanner(
                         state = networkBannerUi,
                         onRetryNow = {
@@ -854,7 +930,7 @@ fun EmbeddedWorkspaceShell(
             onOpenProject = { project -> launchProject(project) },
             onRetryBootstrap = {
                 scope.launch {
-                    ContextCompat.startForegroundService(context, EngineForegroundService.startServiceIntent(context))
+                    runtimeController.retryBootstrap()
                 }
             },
             onBannerAction = { banner, _ ->

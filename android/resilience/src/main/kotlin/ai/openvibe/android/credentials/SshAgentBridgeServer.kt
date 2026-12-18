@@ -43,6 +43,9 @@ class SshAgentBridgeServer(
     private var acceptThread: Thread? = null
     private var workerPool: ExecutorService? = null
 
+    @Volatile
+    var activeProjectUuidLookup: () -> String = activeProjectUuidProvider
+
     val socketFile: File
         get() = File(filesDir, "runtime/cred_broker/ssh-agent.sock")
 
@@ -150,7 +153,7 @@ class SshAgentBridgeServer(
         val record = catalogStore.findSshCredentialByWireBlob(keyBlob) ?: return byteArrayOf(SSH_AGENT_FAILURE)
         val granted = runBlocking {
             credentialHelperServer.acquireOrCheckSshGrant(
-                projectUuid = activeProjectUuidProvider(),
+                projectUuid = activeProjectUuidLookup(),
                 record = record,
                 boundHostkeySha256 = session.boundHostkeySha256,
             )
@@ -197,7 +200,7 @@ class SshAgentBridgeServer(
     companion object Key : DependencyKey<SshAgentBridgeServer> {
         override val liveValue: SshAgentBridgeServer by lazy {
             SshAgentBridgeServer(
-                filesDir = dependency(AppContext).filesDir,
+                filesDir = File(dependency(AppContext).filesDir, "openvibe"),
                 catalogStore = dependency(CredentialVaultCatalogStore),
                 credentialHelperServer = dependency(HostCredentialHelperServer),
             )
