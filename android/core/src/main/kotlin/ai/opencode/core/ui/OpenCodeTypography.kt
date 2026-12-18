@@ -71,7 +71,7 @@ object OpenCodeFonts {
 /** The text styles under Dynamic Type names, sized to the desktop scale. */
 object OpenCodeTextStyles {
     private fun style(size: Int, lineHeight: Int, weight: FontWeight = FontWeight.Normal, tracking: Double = 0.0) = TextStyle(
-        fontFamily = OpenCodeFonts.system,
+        fontFamily = null,
         fontWeight = weight,
         fontSize = size.sp,
         lineHeight = lineHeight.sp,

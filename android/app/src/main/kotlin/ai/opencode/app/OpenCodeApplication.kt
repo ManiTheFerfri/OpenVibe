@@ -33,6 +33,7 @@ import ai.openvibe.android.core.database.StorageRetentionPruner
 import ai.openvibe.android.core.preferences.OpenVibePreferencesRepository
 import ai.openvibe.android.core.thermal.ThermalMitigationRegistry
 import ai.openvibe.android.core.time.MonotonicClock
+import ai.openvibe.android.engine.runtime.EngineLifecycleRepository
 import ai.openvibe.android.engine.service.EngineControlBridge
 import ai.openvibe.android.thermal.ThermalMonitorRepository
 import ai.openvibe.android.updater.PostUpdateMigrationOrchestrator
@@ -193,6 +194,7 @@ class OpenCodeApplication : Application(), Configuration.Provider {
             }
         }
         val workspaceLocks = dependency(WorkspaceLockCoordinator)
+        EngineControlBridge.lifecycleRepository = dependency(EngineLifecycleRepository)
         EngineControlBridge.postUpdateMigrationHandler = {
             PostUpdateMigrationOrchestrator(
                 context = applicationContext,

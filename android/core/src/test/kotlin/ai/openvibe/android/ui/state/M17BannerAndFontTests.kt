@@ -1,8 +1,11 @@
 package ai.openvibe.android.ui.state
 
 import ai.opencode.core.ui.OpenCodeFonts
+import ai.opencode.core.ui.OpenCodeTextStyles
+import ai.opencode.core.ui.openCodeTypographyForFont
 import java.util.Locale
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -64,6 +67,8 @@ class M17BannerAndFontTests {
     @Test
     fun persianLocaleSelectsVazirmatnWhileCodeUsesJetBrainsMono() {
         assertSame(OpenCodeFonts.vazirmatn, OpenCodeFonts.uiFontForLocale(Locale.forLanguageTag("fa-IR")))
+        assertSame(OpenCodeFonts.vazirmatn, openCodeTypographyForFont(OpenCodeFonts.vazirmatn).bodyLarge.fontFamily)
+        assertNull(OpenCodeTextStyles.body.fontFamily)
         assertSame(OpenCodeFonts.system, OpenCodeFonts.uiFontForLocale(Locale.US))
         assertSame(OpenCodeFonts.jetbrainsMono, OpenCodeFonts.monospace)
         assertTrue(UiHarnessConstants.MAX_VISIBLE_TOP_BANNERS == 2)

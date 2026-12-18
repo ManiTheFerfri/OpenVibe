@@ -13,6 +13,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
@@ -52,7 +54,7 @@ import kotlinx.collections.immutable.ImmutableList
  * - Collapses 3rd+ notices into a `28.dp` summary pill (`"+N more system notices — Tap to view"`).
  * - Compacts all banners into a single `36.dp` strip when `isCompactImeOpen == true`.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PriorityStatusBannerStack(
     banners: ImmutableList<TopBannerUiModel>,
@@ -223,10 +225,11 @@ private fun StatusBannerCard(
                 )
             }
             if (banner.actions.isNotEmpty() || onDismiss != null) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     banner.actions.forEach { action ->
                         val tint = when (action.style) {

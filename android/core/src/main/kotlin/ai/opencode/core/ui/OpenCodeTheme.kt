@@ -65,7 +65,8 @@ fun OpenCodeTheme(
     }
     val colorScheme = remember(colors, dynamicScheme) { dynamicScheme ?: colors.toColorScheme() }
     val motionScheme = remember(reduceMotion) { OpenCodeMotionScheme(reduceMotion) }
-    val activeLocale = configuration.locales[0]
+    val fallbackLocale = androidx.compose.ui.platform.LocalLocale.current.platformLocale
+    val activeLocale = if (configuration.locales.isEmpty) fallbackLocale else configuration.locales[0]
     val typography = remember(activeLocale) {
         openCodeTypographyForFont(OpenCodeFonts.uiFontForLocale(activeLocale))
     }

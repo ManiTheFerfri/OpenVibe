@@ -181,6 +181,7 @@ fun AppView(store: StoreOf<AppFeature.State, AppFeature.Action>) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             if (embeddedLocalMode) {
                 ai.openvibe.android.app.EmbeddedWorkspaceShell(store)
+                AppAlerts(store, showsResonance = false)
             } else {
                 if (hasHome) {
                     val home = store.rememberScope<AppFeature.State, AppFeature.Action, HomeFeature.State, HomeFeature.Action>(

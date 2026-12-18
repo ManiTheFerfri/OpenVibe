@@ -1,5 +1,7 @@
 package ai.openvibe.android.engine.runtime
 
+import ai.opencode.core.dependencies.DependencyKey
+import ai.opencode.core.dependencies.dependency
 import ai.openvibe.android.core.concurrency.LockLevel
 import ai.openvibe.android.core.concurrency.LockOrderTracker
 import ai.openvibe.android.core.time.MonotonicClock
@@ -390,7 +392,13 @@ class EngineLifecycleRepository(
         return result
     }
 
-    companion object {
+    companion object Key : DependencyKey<EngineLifecycleRepository> {
+        override val liveValue: EngineLifecycleRepository by lazy {
+            EngineLifecycleRepository(clock = dependency(MonotonicClock))
+        }
+        override val testValue: EngineLifecycleRepository
+            get() = EngineLifecycleRepository()
+
         const val ABORT_HTTP_CALL_TIMEOUT_MS = 400L
         const val HALT_SIGTERM_TARGET_MS = 500L
         const val HALT_SIGKILL_ESCALATION_MS = 1_500L

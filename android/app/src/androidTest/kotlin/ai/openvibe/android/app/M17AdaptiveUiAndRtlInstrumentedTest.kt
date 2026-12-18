@@ -20,17 +20,21 @@ import ai.openvibe.android.ui.state.TopBannerUiModel
 import android.content.Intent
 import android.content.res.Configuration
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
@@ -38,7 +42,10 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.printToString
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
@@ -125,6 +132,7 @@ class M17AdaptiveUiAndRtlInstrumentedTest {
     fun persianRtlMirrorsChromeWhilePreservingLtrCodeSubtree() {
         var observedBranchDirection: LayoutDirection? = null
         var observedChromeDirection: LayoutDirection? = null
+        var observedUiFont: androidx.compose.ui.text.font.FontFamily? = null
         val faContext = composeRule.activity.createConfigurationContext(
             Configuration(composeRule.activity.resources.configuration).apply {
                 setLocale(Locale.forLanguageTag("fa-IR"))
@@ -140,6 +148,7 @@ class M17AdaptiveUiAndRtlInstrumentedTest {
             ) {
                 OpenCodeTheme {
                     observedChromeDirection = LocalLayoutDirection.current
+                    observedUiFont = LocalTextStyle.current.fontFamily
                     Column(Modifier.size(width = 360.dp, height = 220.dp)) {
                         Row(Modifier.fillMaxWidth().testTag("rtl_chrome_row")) {
                             Text(
@@ -191,38 +200,59 @@ class M17AdaptiveUiAndRtlInstrumentedTest {
         )
         assertEquals(LayoutDirection.Rtl, observedChromeDirection)
         assertEquals(LayoutDirection.Ltr, observedBranchDirection)
+        assertSame(OpenCodeFonts.vazirmatn, observedUiFont)
     }
 
     @Test
     fun adaptiveScaffoldSwitchesBetweenCompactAndExpandedAndHandlesTabBack() {
         var tab by mutableStateOf(WorkspaceTab.TERMINAL)
+        var expandedLayout by mutableStateOf(false)
         composeRule.setContent {
-            OpenCodeTheme {
-                AdaptiveWorkspaceScaffold(
-                    workspaceUiState = OpenVibeWorkspaceUiState(
-                        activeProject = ProjectSummaryUiModel("p1", "OpenVibe", "main"),
-                        engineStatus = EngineBadgeUiState.IdleReady,
-                    ),
-                    banners = persistentListOf(),
-                    selectedTab = tab,
-                    onSelectTab = { tab = it },
-                    onBannerAction = { _, _ -> },
-                    onOpenProjectSwitcher = {},
-                    sideInspectorPane = { Text("Inspector") },
-                    timelineContent = { Text("TimelinePane") },
-                    codeDiffsContent = { Text("CodeDiffsPane") },
-                    terminalContent = { Text("TerminalPane") },
-                    previewContent = { Text("PreviewPane") },
-                )
+            val baseDensity = LocalDensity.current
+            val effectiveDensity = if (expandedLayout) Density(1.0f, baseDensity.fontScale) else baseDensity
+            key(expandedLayout) {
+                CompositionLocalProvider(LocalDensity provides effectiveDensity) {
+                    OpenCodeTheme {
+                        AdaptiveWorkspaceScaffold(
+                            workspaceUiState = OpenVibeWorkspaceUiState(
+                                activeProject = ProjectSummaryUiModel("p1", "OpenVibe", "main"),
+                                engineStatus = EngineBadgeUiState.IdleReady,
+                            ),
+                            banners = persistentListOf(),
+                            selectedTab = tab,
+                            onSelectTab = { tab = it },
+                            onBannerAction = { _, _ -> },
+                            onOpenProjectSwitcher = {},
+                            sideInspectorPane = { Text("Inspector") },
+                            timelineContent = { Text("TimelinePane") },
+                            codeDiffsContent = { Text("CodeDiffsPane") },
+                            terminalContent = { Text("TerminalPane") },
+                            previewContent = { Text("PreviewPane") },
+                        )
+                    }
+                }
             }
         }
 
+        composeRule.onNodeWithTag("openvibe_scaffold_compact").assertIsDisplayed()
+        composeRule.onNodeWithTag("openvibe_compact_bottom_nav").assertIsDisplayed()
         composeRule.onNodeWithText("TerminalPane").assertIsDisplayed()
+
         composeRule.activityRule.scenario.onActivity { activity ->
             activity.onBackPressedDispatcher.onBackPressed()
         }
         composeRule.waitForIdle()
         assertEquals(WorkspaceTab.TIMELINE, tab)
         composeRule.onNodeWithText("TimelinePane").assertIsDisplayed()
+
+        expandedLayout = true
+        composeRule.waitForIdle()
+        try {
+            composeRule.onNodeWithTag("openvibe_scaffold_expanded_split").assertIsDisplayed()
+            composeRule.onNodeWithTag("openvibe_expanded_inspector_pane").assertIsDisplayed()
+            composeRule.onNodeWithText("Inspector").assertIsDisplayed()
+        } catch (t: Throwable) {
+            throw AssertionError("Expanded tree dump:\n${composeRule.onRoot().printToString()}", t)
+        }
     }
 }

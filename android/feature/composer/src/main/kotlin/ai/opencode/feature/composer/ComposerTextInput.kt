@@ -4,6 +4,7 @@ import ai.opencode.core.diagnostics.PerfFrameLatency
 import ai.opencode.core.motion.MotionSpring
 import ai.opencode.core.ui.BackSwipeRules
 import ai.opencode.core.ui.LocalDrawerKeyboardSignals
+import ai.opencode.core.ui.OpenCodeFonts
 import ai.opencode.core.ui.OpenCodeTextStyles
 import ai.opencode.core.ui.OpenCodeTheme
 import ai.opencode.core.ui.drawerKeyboardField
@@ -1242,7 +1243,13 @@ fun ComposerTextInput(
                 .semantics { contentDescription = accessibilityLabel },
             inputTransformation = inputTransformation,
             outputTransformation = autocompleteBridge?.takeIf { styling != null }?.outputTransformation,
-            textStyle = textStyle.copy(color = OpenCodeTheme.colors.text, textDirection = TextDirection.Content),
+            textStyle = textStyle.copy(
+                color = OpenCodeTheme.colors.text,
+                fontFamily = textStyle.fontFamily
+                    ?: androidx.compose.material3.LocalTextStyle.current.fontFamily
+                    ?: OpenCodeFonts.system,
+                textDirection = TextDirection.Content,
+            ),
             cursorBrush = SolidColor(OpenCodeTheme.colors.accent),
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Sentences,

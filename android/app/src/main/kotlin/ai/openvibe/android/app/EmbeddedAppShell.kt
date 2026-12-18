@@ -16,7 +16,9 @@ import ai.openvibe.android.engine.runtime.EngineLifecycleRepository
 import ai.openvibe.android.engine.runtime.EngineLifecycleSnapshot
 import ai.openvibe.android.engine.runtime.EngineRuntimeState
 import ai.openvibe.android.engine.runtime.ProotCommandSpecificationBuilder
+import ai.openvibe.android.engine.service.EngineControlBridge
 import ai.openvibe.android.engine.service.EngineForegroundService
+import ai.openvibe.android.workspace.lock.WorkspaceLockCoordinator
 import ai.openvibe.android.feature.drawer.editor.ManualCodeEditorScreen
 import ai.openvibe.android.feature.media.preview.LocalWebPreviewSheet
 import ai.openvibe.android.feature.media.terminal.AnsiVt100RingBufferParser
@@ -31,6 +33,7 @@ import ai.openvibe.android.ui.state.WorkspaceLockUiModel
 import ai.openvibe.android.workspace.sync.AndroidPersistedUriGrantAccess
 import ai.openvibe.android.workspace.sync.SafProjectRegistry
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -75,10 +79,16 @@ fun EmbeddedWorkspaceShell(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val hasHome by store.observe { it.home != null }
-    val engineRepo = remember { EngineLifecycleRepository() }
+    val engineRepo = remember {
+        EngineControlBridge.lifecycleRepository
+            ?: dependency(EngineLifecycleRepository).also { EngineControlBridge.lifecycleRepository = it }
+    }
+    val workspaceLocks = remember { dependency(WorkspaceLockCoordinator) }
     val engineSnapshot by engineRepo.snapshot.collectAsState()
+    val lockState by workspaceLocks.lockState.collectAsState()
     var projects by remember { mutableStateOf<ImmutableList<ProjectSummaryUiModel>>(persistentListOf()) }
     var activeProject by remember { mutableStateOf<ProjectSummaryUiModel?>(null) }
+    var showProjectPicker by rememberSaveable { mutableStateOf(false) }
     var selectedTab by remember { mutableStateOf(WorkspaceTab.TIMELINE) }
     var banners by remember { mutableStateOf<ImmutableList<TopBannerUiModel>>(persistentListOf()) }
     val terminalParser = remember { AnsiVt100RingBufferParser(AnsiVt100RingBufferParser.COMBINED_CAPACITY) }
@@ -109,8 +119,13 @@ fun EmbeddedWorkspaceShell(
         }
     }
 
+    BackHandler(enabled = hasHome && showProjectPicker) {
+        showProjectPicker = false
+    }
+
     fun launchProject(project: ProjectSummaryUiModel) {
         activeProject = project
+        showProjectPicker = false
         scope.launch {
             runCatching {
                 ContextCompat.startForegroundService(context, EngineForegroundService.startServiceIntent(context))
@@ -122,7 +137,7 @@ fun EmbeddedWorkspaceShell(
         }
     }
 
-    if (hasHome) {
+    if (hasHome && !showProjectPicker) {
         val home = store.rememberScope<AppFeature.State, AppFeature.Action, HomeFeature.State, HomeFeature.Action>(
             state = { it.home ?: HomeFeature.State.placeholder(OpenCodeServer(url = "", username = "", password = "")) },
             action = AppFeature.Action::Home,
@@ -130,7 +145,7 @@ fun EmbeddedWorkspaceShell(
         val workspaceUiState = OpenVibeWorkspaceUiState(
             activeProject = activeProject,
             engineStatus = engineSnapshot.toBadgeUiState(),
-            lockUiState = WorkspaceLockUiModel(),
+            lockUiState = WorkspaceLockUiModel(lockState = lockState),
             visibleTopBanners = banners.take(2).toImmutableList(),
             collapsedBannerCount = (banners.size - 2).coerceAtLeast(0),
         )
@@ -149,7 +164,10 @@ fun EmbeddedWorkspaceShell(
                 store.send(AppFeature.Action.Home(HomeFeature.Action.SessionDrawerArrived(true)))
             },
             onOpenProjectSwitcher = {
-                store.send(AppFeature.Action.CancelEditingTapped)
+                showProjectPicker = true
+            },
+            onOpenSettings = {
+                store.send(AppFeature.Action.Home(HomeFeature.Action.SettingsTapped))
             },
             timelineContent = {
                 Box(modifier.fillMaxSize()) {
