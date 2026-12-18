@@ -79,7 +79,7 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
                 val pending = goAsync()
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     try {
-                        releaseLeaseAndMark(UpdaterLifecycleState.INSTALL_REJECTED_BY_USER)
+                        releaseLeaseAndMark(UpdaterLifecycleState.INSTALL_REJECTED_BY_USER, context)
                     } finally {
                         pending.finish()
                     }
@@ -95,7 +95,7 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
                 val pending = goAsync()
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     try {
-                        releaseLeaseAndMark(UpdaterLifecycleState.INSTALL_FAILED_RECOVERABLE)
+                        releaseLeaseAndMark(UpdaterLifecycleState.INSTALL_FAILED_RECOVERABLE, context)
                     } finally {
                         pending.finish()
                     }
@@ -104,9 +104,24 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
         }
     }
 
-    internal suspend fun releaseLeaseAndMark(terminalState: UpdaterLifecycleState) {
-        UpdaterStatusBridge.activeLease?.releaseOnAbortOrFailure()
-        UpdaterStatusBridge.activeLease = null
+    internal suspend fun releaseLeaseAndMark(
+        terminalState: UpdaterLifecycleState,
+        context: Context? = null,
+    ) {
+        val activeLease = UpdaterStatusBridge.activeLease
+        if (activeLease != null) {
+            activeLease.releaseOnAbortOrFailure()
+            UpdaterStatusBridge.activeLease = null
+        } else if (context != null) {
+            runCatching {
+                val marker = java.io.File(context.filesDir, "runtime/pending_migration.marker")
+                if (marker.exists()) marker.delete()
+                val store = ai.openvibe.android.workspace.lock.PersistedLockStore(context.filesDir)
+                if (store.readSynchronousState()?.lockState?.name == "UPDATE_CONFIRMATION_LEASE") {
+                    store.clearLock(ai.openvibe.android.workspace.lock.PersistedLockStore.UPDATE_LEASE_PROJECT_KEY)
+                }
+            }
+        }
         val dao = UpdaterStatusBridge.updateStateDao ?: return
         dao.upsert(
             (dao.get() ?: AutonomousUpdateStateEntity()).copy(

@@ -327,6 +327,35 @@ class M16UpdaterSignatureAndSmokeTests {
         assertTrue(File(rootHappy, "security/legacy_creds_pending_import/.git-credentials").isFile)
         assertFalse(orchHappy.rollbackDir.exists())
         assertFalse(orchHappy.journalFile.exists())
+
+        // 6. Verify dotfile preservation in extractArchiveToStaging AND SHA-256 verification failure blocks corrupt rootfs
+        val dotfileArchive = buildTarZstArchive(
+            mapOf("./.openvibe-dotfile" to "ok\n".toByteArray()),
+        )
+        val badShaSource = RootfsArchiveSource(
+            meta = RootfsPackageMeta(
+                rootfsSchemaVersion = 2,
+                abi = "x86_64",
+                opencodeBundledVersion = "2.5.2",
+                nodeBundledVersion = "24.24.0",
+                uncompressedBytes = 1024L,
+                inodeCount = 1L,
+                compressedSha256Hex = "ff".repeat(32),
+                shimCount = 27,
+            ),
+            totalCompressedBytes = dotfileArchive.size.toLong(),
+            openStream = { dotfileArchive.inputStream() },
+        )
+        val rootBadSha = tempDir.newFolder("m16_bad_sha")
+        seedExistingRootfsWithUserState(rootBadSha)
+        writePendingFullMarker(rootBadSha)
+        val badShaRes = PostUpdateMigrationOrchestrator(
+            context = Application(),
+            filesDir = rootBadSha,
+            archiveSourceProvider = { badShaSource },
+            deepSmokeRunner = PostSwapDeepSmokeRunner { _, _ -> Result.success(1) },
+        ).reconcileOrRunMigrationInFgs()
+        assertTrue("Corrupt archive SHA-256 must fail closed", badShaRes.isFailure)
     }
 
     private fun seedExistingRootfsWithUserState(root: File, includeLegacyCreds: Boolean = false) {

@@ -161,6 +161,31 @@ class M16UpdaterRoomAndLeaseTests {
                 },
             )
             assertEquals(77, capturedSessionId)
+
+            // Verify NONE_APK_ONLY post-update migration releases persisted UPDATE_CONFIRMATION_LEASE in memory across process restart
+            executor.quiesceAndCommitInstallSession(
+                verifiedApk = fakeApk,
+                targetVersionCode = 2L,
+                targetVersionName = "0.2.0",
+                targetRootfsSchemaVersion = 1,
+                migrationMode = RootfsMigrationMode.NONE_APK_ONLY,
+            ).getOrThrow()
+            val coordAfterProcessRestart = WorkspaceLockCoordinator(
+                lockStore = PersistedLockStore(root, db.workspaceConflictAndLockDao(), clock),
+                pauseReconciler = PauseAndEditReconciler(root),
+                clock = clock,
+            )
+            assertEquals(WorkspaceLockState.UPDATE_CONFIRMATION_LEASE, coordAfterProcessRestart.lockState.value)
+            UpdaterStatusBridge.activeLease = null
+            val postRestartOutcome = PostUpdateMigrationOrchestrator(
+                context = app,
+                filesDir = root,
+                updateStateDao = db.autonomousUpdateStateDao(),
+                lockCoordinator = coordAfterProcessRestart,
+                clock = clock,
+            ).reconcileOrRunMigrationInFgs().getOrThrow()
+            assertEquals(MigrationOutcomeStatus.NONE_APK_ONLY_COMPLETED, postRestartOutcome.status)
+            assertEquals(WorkspaceLockState.UNLOCKED_USER_EDITABLE, coordAfterProcessRestart.lockState.value)
         } finally {
             UpdaterStatusBridge.resetForTest()
             db.close()

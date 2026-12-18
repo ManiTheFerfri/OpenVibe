@@ -252,7 +252,11 @@ class WorkspaceLockCoordinator(
         }
     }
 
-    suspend fun releaseUpdateInstallLease(token: UpdateLeaseToken) {
+    suspend fun releaseUpdateInstallLease(@Suppress("UNUSED_PARAMETER") token: UpdateLeaseToken) {
+        releaseAnyUpdateInstallLease()
+    }
+
+    suspend fun releaseAnyUpdateInstallLease() {
         LockOrderTracker.withOrderedLock(LockLevel.LEVEL_3_WORKSPACE_LOCK, workspaceMutex) {
             if (_lockState.value == WorkspaceLockState.UPDATE_CONFIRMATION_LEASE) {
                 lockStore.clearLock(PersistedLockStore.UPDATE_LEASE_PROJECT_KEY)

@@ -87,8 +87,8 @@ class UpdateManifestPoller(
 
         val result = runCatching {
             val (manifestUrl, sigUrl) = manifestUrlsForChannel(channel)
-            val manifestBytes = fetchBytes(manifestUrl)
-            val sigBytes = fetchBytes(sigUrl)
+            val manifestBytes = fetchBytes(manifestUrl, MAX_MANIFEST_BYTES)
+            val sigBytes = fetchBytes(sigUrl, MAX_SIGNATURE_BYTES)
 
             val persistedRevoked = runCatching {
                 json.decodeFromString<List<String>>(existingState.revokedKeyIdsJson)
@@ -152,8 +152,9 @@ class UpdateManifestPoller(
         }
 
         if (result.isFailure) {
+            val latest = updateStateDao?.get() ?: existingState
             updateStateDao?.upsert(
-                existingState.copy(
+                latest.copy(
                     lastManifestCheckEpochMs = nowEpoch,
                     updateStatus = UpdaterLifecycleState.MANIFEST_VERIFY_FAILED,
                 ),
@@ -162,13 +163,36 @@ class UpdateManifestPoller(
         result
     }
 
-    private fun fetchBytes(url: String): ByteArray {
+    private fun fetchBytes(url: String, maxBytes: Int): ByteArray {
         val req = Request.Builder().url(url).get().build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 throw IOException("HTTP ${resp.code} fetching $url")
             }
-            return resp.body.bytes()
+            val declaredLen = resp.body.contentLength()
+            if (declaredLen > maxBytes) {
+                throw IOException("Response from $url exceeds bounded $maxBytes-byte limit ($declaredLen)")
+            }
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8 * 1024)
+            var total = 0
+            resp.body.byteStream().use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > maxBytes) {
+                        throw IOException("Streaming response from $url exceeded $maxBytes-byte limit")
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+            return out.toByteArray()
         }
+    }
+
+    companion object {
+        const val MAX_MANIFEST_BYTES: Int = 1_048_576 // 1 MiB
+        const val MAX_SIGNATURE_BYTES: Int = 4_096
     }
 }

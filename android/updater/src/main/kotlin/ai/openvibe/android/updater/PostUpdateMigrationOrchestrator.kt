@@ -41,6 +41,8 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
@@ -105,11 +107,11 @@ class PostUpdateMigrationOrchestrator(
         AssetRootfsVerifyAndExtractor(context = context, filesDir = filesDir).let { extractor ->
             val abi = extractor.activeAbi()
             val meta = extractor.readBundledMeta()
-            val assetStream = context.assets.open("runtime/rootfs-$abi.tar.zst")
+            val assetName = "runtime/rootfs-$abi.tar.zst"
             RootfsArchiveSource(
                 meta = meta,
                 totalCompressedBytes = meta.uncompressedBytes,
-                openStream = { assetStream },
+                openStream = { context.assets.open(assetName) },
             )
         }
     },
@@ -470,41 +472,55 @@ class PostUpdateMigrationOrchestrator(
         staging.mkdirs()
         val stagingCanon = staging.canonicalPath
         val createdSymlinks = HashSet<String>()
+        val shaDigest = MessageDigest.getInstance("SHA-256")
         source.openStream().use { rawIn ->
-            BufferedInputStream(rawIn, 64 * 1024).use { bufferedIn ->
-                ZstdInputStream(bufferedIn).use { zstdIn ->
-                    TarArchiveInputStream(zstdIn).use { tarIn ->
-                        var entry: TarArchiveEntry?
-                        while (tarIn.nextEntry.also { entry = it } != null) {
-                            val current = entry ?: continue
-                            val cleanName = current.name.trimStart('.', '/').trimEnd('/')
-                            if (cleanName.isEmpty()) continue
-                            val outFile = File(staging, cleanName)
-                            val outParentCanon = outFile.parentFile?.canonicalPath ?: stagingCanon
-                            if (outParentCanon != stagingCanon && !outParentCanon.startsWith(stagingCanon + File.separator)) {
-                                throw SecurityException("TAR_SYMLINK_ESCAPE: $cleanName")
+            DigestInputStream(BufferedInputStream(rawIn, 64 * 1024), shaDigest).use { digestIn ->
+                ZstdInputStream(digestIn).use { zstdIn ->
+                    val tarIn = TarArchiveInputStream(zstdIn)
+                    var entry: TarArchiveEntry?
+                    while (tarIn.nextEntry.also { entry = it } != null) {
+                        val current = entry ?: continue
+                        val cleanName = current.name.removePrefix("./").trimStart('/').trimEnd('/')
+                        if (cleanName.isEmpty() || cleanName == ".") continue
+                        if (cleanName.split('/').any { it == ".." }) {
+                            throw SecurityException("TAR_PATH_TRAVERSAL: $cleanName")
+                        }
+                        val outFile = File(staging, cleanName)
+                        val outParentCanon = outFile.parentFile?.canonicalPath ?: stagingCanon
+                        if (outParentCanon != stagingCanon && !outParentCanon.startsWith(stagingCanon + File.separator)) {
+                            throw SecurityException("TAR_SYMLINK_ESCAPE: $cleanName")
+                        }
+                        if (createdSymlinks.any { sym -> cleanName == sym || cleanName.startsWith("$sym/") }) {
+                            throw SecurityException("TAR_TWO_STEP_SYMLINK_ESCAPE: $cleanName")
+                        }
+                        when {
+                            current.isDirectory -> outFile.mkdirs()
+                            current.isSymbolicLink -> {
+                                outFile.parentFile?.mkdirs()
+                                runCatching { Os.symlink(current.linkName, outFile.absolutePath) }
+                                createdSymlinks.add(cleanName)
                             }
-                            if (createdSymlinks.any { sym -> cleanName == sym || cleanName.startsWith("$sym/") }) {
-                                throw SecurityException("TAR_TWO_STEP_SYMLINK_ESCAPE: $cleanName")
-                            }
-                            when {
-                                current.isDirectory -> outFile.mkdirs()
-                                current.isSymbolicLink -> {
-                                    outFile.parentFile?.mkdirs()
-                                    runCatching { Os.symlink(current.linkName, outFile.absolutePath) }
-                                    createdSymlinks.add(cleanName)
-                                }
-                                current.isFile -> {
-                                    outFile.parentFile?.mkdirs()
-                                    FileOutputStream(outFile).use { fos -> tarIn.copyTo(fos, 32 * 1024) }
-                                    if ((current.mode and 64) != 0) {
-                                        runCatching { Os.chmod(outFile.absolutePath, 493) }
-                                    }
+                            current.isFile -> {
+                                outFile.parentFile?.mkdirs()
+                                FileOutputStream(outFile).use { fos -> tarIn.copyTo(fos, 32 * 1024) }
+                                if ((current.mode and 64) != 0) {
+                                    runCatching { Os.chmod(outFile.absolutePath, 493) }
                                 }
                             }
                         }
                     }
+                    val drainBuf = ByteArray(8 * 1024)
+                    while (zstdIn.read(drainBuf) >= 0) {
+                        // Drain remaining zstd frame trailer bytes so SHA-256 covers the full stream
+                    }
                 }
+            }
+        }
+        val expectedSha = source.meta.compressedSha256Hex.trim().lowercase()
+        if (expectedSha.isNotEmpty()) {
+            val actualSha = shaDigest.digest().joinToString("") { "%02x".format(it) }
+            if (!MessageDigest.isEqual(actualSha.toByteArray(Charsets.US_ASCII), expectedSha.toByteArray(Charsets.US_ASCII))) {
+                throw SecurityException("ROOTFS_SHA256_MISMATCH: expected=$expectedSha actual=$actualSha")
             }
         }
     }
@@ -525,11 +541,10 @@ class PostUpdateMigrationOrchestrator(
     private suspend fun releaseUpdateLeaseIfPresent() {
         UpdaterStatusBridge.activeLease?.releaseOnAbortOrFailure()
         UpdaterStatusBridge.activeLease = null
-        if (lockCoordinator != null) {
-            val store = PersistedLockStore(filesDir)
-            if (store.readSynchronousState()?.lockState?.name == "UPDATE_CONFIRMATION_LEASE") {
-                store.clearLock(PersistedLockStore.UPDATE_LEASE_PROJECT_KEY)
-            }
+        lockCoordinator?.releaseAnyUpdateInstallLease()
+        val store = PersistedLockStore(filesDir)
+        if (store.readSynchronousState()?.lockState?.name == "UPDATE_CONFIRMATION_LEASE") {
+            store.clearLock(PersistedLockStore.UPDATE_LEASE_PROJECT_KEY)
         }
     }
 

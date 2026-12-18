@@ -30,10 +30,12 @@ import ai.opencode.core.dependencies.dependency
 import ai.opencode.devtools.DevToolsClient
 import ai.openvibe.android.core.database.OpenVibeCoreDatabase
 import ai.openvibe.android.core.database.StorageRetentionPruner
+import ai.openvibe.android.core.preferences.OpenVibePreferencesRepository
 import ai.openvibe.android.core.thermal.ThermalMitigationRegistry
 import ai.openvibe.android.core.time.MonotonicClock
 import ai.openvibe.android.engine.service.EngineControlBridge
 import ai.openvibe.android.thermal.ThermalMonitorRepository
+import ai.openvibe.android.updater.PostUpdateMigrationOrchestrator
 import ai.openvibe.android.workspace.lock.WorkspaceLockCoordinator
 import ai.opencode.feature.settings.AppVersion
 import ai.opencode.feature.system.liveactivity.DictationLiveActivityClient
@@ -189,6 +191,17 @@ class OpenCodeApplication : Application(), Configuration.Provider {
                     runCatching { decodedImages.trimMemory() }
                 }
             }
+        }
+        val workspaceLocks = dependency(WorkspaceLockCoordinator)
+        EngineControlBridge.postUpdateMigrationHandler = {
+            PostUpdateMigrationOrchestrator(
+                context = applicationContext,
+                filesDir = filesDir,
+                updateStateDao = dependency(OpenVibeCoreDatabase).autonomousUpdateStateDao(),
+                lockCoordinator = workspaceLocks,
+                preferencesRepository = dependency(OpenVibePreferencesRepository),
+                clock = dependency(MonotonicClock),
+            ).reconcileOrRunMigrationInFgs()
         }
     }
 }
