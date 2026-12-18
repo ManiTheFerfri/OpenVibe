@@ -251,6 +251,7 @@ Add a new library only with a one-line justification here.
   Don't amend, rebase, stash, or reset other agents' work.
 - Never commit secrets, `local.properties`, `google-services.json`, keystores, or private
   screenshots/logs.
+- **Strict Commit Version-Bump Rule (OpenVibe):** For every commit pushed to OpenVibe's GitHub (`ManiTheFerfri/OpenVibe`), if the diff changes **more than 5 lines**, you MUST bump the app version by 1 (`OPENVIBE_VERSION_CODE` `+1` and patch digit of `OPENVIBE_VERSION_NAME` `+1`, e.g., `2`/`0.1.1` -> `3`/`0.1.2`) in `android/gradle.properties` (read by `android/app/build.gradle.kts`). Commits changing 5 lines or fewer do not require a bump.
 
 ## Tests
 
