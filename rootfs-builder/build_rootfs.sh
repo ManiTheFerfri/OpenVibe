@@ -206,6 +206,9 @@ PY
     fi
   done
 
+  # PRoot bind-mounts host /dev at runtime; remove mmdebstrap device nodes so unprivileged tar extraction never needs CAP_MKNOD.
+  find "${stage}/dev" "${stage}/proc" "${stage}/sys" -mindepth 1 -delete 2>/dev/null || true
+
   local uncompressed_bytes inode_count out_zst out_meta sha256_hex
   uncompressed_bytes=$(du -sb "${stage}" | awk '{print $1}')
   inode_count=$(find "${stage}" | wc -l | tr -d ' ')

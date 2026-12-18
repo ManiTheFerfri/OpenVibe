@@ -155,8 +155,8 @@ def check_apk(apk_path: Path, llvm_readelf: str, llvm_objdump: str, tmp_root: Pa
 def extract_tar_zst(tar_zst: Path, dest_dir: Path) -> None:
     tar_exe = r"C:\Windows\System32\tar.exe" if os.name == "nt" else (shutil.which("tar") or "tar")
     dest_dir.mkdir(parents=True, exist_ok=True)
-    # Exclude special device nodes/symlinks that fail on Windows non-admin extract while keeping all real files
-    cmd = [tar_exe, "-xf", str(tar_zst), "-C", str(dest_dir)]
+    # Exclude special device nodes/symlinks that require CAP_MKNOD or admin extract while keeping all real files
+    cmd = [tar_exe, "--exclude=./dev/*", "--exclude=dev/*", "-xf", str(tar_zst), "-C", str(dest_dir)]
     res = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
     if res.returncode != 0 and os.name == "nt":
         # Windows bsdtar prints benign warnings on Linux symlinks only if privilege restricted; check core dirs extracted
