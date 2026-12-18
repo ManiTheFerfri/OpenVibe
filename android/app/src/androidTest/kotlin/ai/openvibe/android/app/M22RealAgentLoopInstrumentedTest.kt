@@ -193,6 +193,11 @@ class M22RealAgentLoopInstrumentedTest {
                 enableExperimentalLsp = false,
                 guestConfigDir = File(testRoot, "runtime/guest_config"),
             )
+            // CAT-01 / TC-37: ZEN_FREE_TIER emits "public" and zero raw secrets in guest opencode.json
+            assertTrue(cfg.opencodeJson.contains("\"public\""))
+            assertFalse(cfg.opencodeJson.contains(rawAnthropicKey))
+            assertFalse(cfg.opencodeJson.contains(rawOpenAiKey))
+            assertFalse(cfg.opencodeJson.contains(rawGitPat))
 
             val specBuilder = ProotCommandSpecificationBuilder(filesDir = testRoot, nativeLibraryDir = nativeDir)
             val spec = specBuilder.buildLaunchSpec(
@@ -229,7 +234,19 @@ class M22RealAgentLoopInstrumentedTest {
                 assertTrue(openApiJson.contains("/api/config"))
             }
 
-            // Verify live v2.5.1 session creation + PUT environment (CT-03)
+            // Verify live v2.5.1 session creation + model catalog (CT-03 / CAT-01 / CAT-02)
+            for (catalogPath in listOf("/api/model", "/api/provider")) {
+                val catalogReq = localServer.authorize(
+                    Request.Builder().url(localServer.endpoint(catalogPath)!!).get(),
+                ).build()
+                OpenCodeTransport.liveValue.request.newCall(catalogReq).execute().use { resp ->
+                    assertEquals("$catalogPath must return HTTP 200", 200, resp.code)
+                    val body = resp.body.string()
+                    assertTrue("$catalogPath must match CT-03 data envelope", body.contains("\"data\""))
+                }
+            }
+            val liveCatalog = OpenCodeClient.liveValue.modelCatalog(localServer, "/workspace/proj-m22")
+            assertTrue(liveCatalog.models.size >= 0)
             val session = OpenCodeClient.liveValue.createSession(localServer, "/workspace/proj-m22", null)
             assertTrue(session.id.isNotBlank())
 

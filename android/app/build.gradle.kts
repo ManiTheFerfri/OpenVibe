@@ -191,7 +191,14 @@ tasks.register<Verify16KbElfAlignmentTask>("verify16KbElfAlignment") {
 }
 
 tasks.configureEach {
-    if (name == "assembleArm64Release" || name == "assembleEmulatorDevRelease" || name == "lintArm64Release") {
+    if (
+        name == "assembleArm64Release" ||
+        name == "assembleEmulatorDevRelease" ||
+        name == "bundleArm64Release" ||
+        name == "bundleEmulatorDevRelease" ||
+        name == "lintArm64Release" ||
+        name == "lintEmulatorDevRelease"
+    ) {
         dependsOn(":verifyNoDeclaredStubs")
     }
 }
