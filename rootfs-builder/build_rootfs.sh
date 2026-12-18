@@ -127,10 +127,11 @@ build_abi_rootfs() {
     "@openchamber/web@${OPENCHAMBER_VERSION}"
 
   # Trim source maps, unused voice addons, multi-arch prebuilds, and bun-pty so rootfs stays lean and single-ABI aligned.
+  echo "[rootfs] Trimming @openchamber/web (${android_abi})..."
   local nm_dir="${stage}/usr/local/lib/node_modules"
   find "${nm_dir}" -type f -name '*.map' -delete
   rm -rf "${nm_dir}/@openchamber/web/node_modules/bun-pty"
-  find "${nm_dir}" -type d \( -name 'sherpa-onnx-*' -o -name 'piper-phonemize-*' -o -name '7zip-bin' \) -exec rm -rf {} +
+  find "${nm_dir}" -type d \( -name 'sherpa-onnx-*' -o -name 'piper-phonemize-*' -o -name '7zip-bin' \) -prune -exec rm -rf {} +
   local keep_prebuild="linux-${upstream_arch}"
   while IFS= read -r -d '' prebuilds_dir; do
     for sub in "${prebuilds_dir}"/*; do
@@ -144,17 +145,20 @@ build_abi_rootfs() {
   ln -sf "../lib/node_modules/@openchamber/web/build/bin/cli.js" "${stage}/usr/local/bin/openchamber"
 
   # Reject any wrong-arch ELF binary in stage (catch stray prebuilds early before compression)
+  echo "[rootfs] Verifying ELF architectures (${android_abi})..."
   python3 - "${stage}" "${upstream_arch}" <<'PY'
-import os, struct, sys
+import os, stat, struct, sys
 stage, arch = sys.argv[1], sys.argv[2]
 expected = 183 if arch == "arm64" else 62  # EM_AARCH64=183, EM_X86_64=62
 bad = []
 for root, dirs, files in os.walk(stage):
+    dirs[:] = [d for d in dirs if d not in {"dev", "proc", "sys", "run"}]
     for f in files:
         p = os.path.join(root, f)
-        if os.path.islink(p):
-            continue
         try:
+            st = os.lstat(p)
+            if not stat.S_ISREG(st.st_mode) or st.st_size < 20:
+                continue
             with open(p, "rb") as fp:
                 hdr = fp.read(20)
             if len(hdr) >= 20 and hdr[:4] == b"\x7fELF":
@@ -167,6 +171,7 @@ if bad:
     print("ERROR: wrong-arch ELFs in rootfs:", bad, file=sys.stderr)
     sys.exit(1)
 PY
+  echo "[rootfs] Installing OpenVibe overlay..."
 
   # Install OpenVibe overlay (bridge, android-shim.cjs, OpenChamber policy, shims, npmrc, allowlist)
   cp -a "${OVERLAY_DIR}/." "${stage}/"
