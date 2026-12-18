@@ -36,7 +36,7 @@ android {
                 (providers.environmentVariable("OC_VERSION_SUFFIX").orNull?.let { "-$it" } ?: ""))
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val updatePubkey = providers.environmentVariable("OPENVIBE_UPDATE_PUBKEY_B64").orNull
-            ?: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOPENVIBEP256PLACEHOLDERKEY0000000000000000000000000000000000000000000000=="
+            ?: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEruiMbZ1Z0Rar8ty3+85krZlO3DfzN8VDxCXNjwbbzdb7E9HBMv96fn/nvuRXqqmu++GTcZF4H5TNN/orr26T3w=="
         buildConfigField("String", "OPENVIBE_UPDATE_PUBKEY_B64", "\"$updatePubkey\"")
         buildConfigField("String", "OPENVIBE_REPO_SLUG", "\"ManiTheFerfri/OpenVibe\"")
     }

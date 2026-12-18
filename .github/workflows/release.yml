@@ -98,6 +98,7 @@ jobs:
     needs: check-release-gate
     if: needs.check-release-gate.outputs.should_release == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -115,7 +116,14 @@ jobs:
       - name: Install Debian rootfs & signing dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y mmdebstrap qemu-user-static binfmt-support zstd xz-utils python3 llvm
+          sudo apt-get install -y mmdebstrap debian-archive-keyring qemu-user-static binfmt-support zstd xz-utils python3 llvm binutils
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDKM=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1)
+          if [ -n "$SDKM" ]; then
+            yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          fi
 
       - name: Restore cached rootfs archives
         id: rootfs-cache
@@ -153,7 +161,7 @@ jobs:
           PUBKEY_B64=$(openssl ec -pubin -in /tmp/release_ecdsa_p256_pub.pem -outform DER | base64 -w0)
           echo "OPENVIBE_UPDATE_PUBKEY_B64=$PUBKEY_B64" >> "$GITHUB_ENV"
 
-          printf '%s' "$KEYSTORE_B64" | base64 --decode > /tmp/openvibe-release.jks
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > /tmp/openvibe-release.jks
           chmod 600 /tmp/openvibe-release.jks
           echo "OPENVIBE_KEYSTORE_PATH=/tmp/openvibe-release.jks" >> "$GITHUB_ENV"
           echo "OPENVIBE_KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
@@ -166,6 +174,7 @@ jobs:
           OC_VERSION_CODE: ${{ needs.check-release-gate.outputs.version_code }}
           OC_VERSION_NAME: ${{ needs.check-release-gate.outputs.version_name }}
         run: |
+          chmod +x gradlew
           ./gradlew \
             :app:assembleArm64Release \
             :app:assembleEmulatorDevRelease \

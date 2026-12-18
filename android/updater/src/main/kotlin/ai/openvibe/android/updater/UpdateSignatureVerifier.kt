@@ -363,7 +363,7 @@ data class UpdaterRuntimeConfig(
 ) {
     companion object Key : DependencyKey<UpdaterRuntimeConfig> {
         override val liveValue: UpdaterRuntimeConfig = UpdaterRuntimeConfig(
-            pinnedPublicKeyB64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOPENVIBEP256PLACEHOLDERKEY0000000000000000000000000000000000000000000000==",
+            pinnedPublicKeyB64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEruiMbZ1Z0Rar8ty3+85krZlO3DfzN8VDxCXNjwbbzdb7E9HBMv96fn/nvuRXqqmu++GTcZF4H5TNN/orr26T3w==",
         )
     }
 }

@@ -66,9 +66,17 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Accept Android SDK licenses
+        run: |
+          SDKM=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1)
+          if [ -n "$SDKM" ]; then
+            yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          fi
+
       - name: Verify zero @DeclaredStub & run module unit tests
         working-directory: android
         run: |
+          chmod +x gradlew
           ./gradlew \
             :verifyNoDeclaredStubs \
             :core:testDebugUnitTest \
@@ -84,6 +92,7 @@ jobs:
       - name: Run Android Lint & verify androidTest compilation
         working-directory: android
         run: |
+          chmod +x gradlew
           ./gradlew \
             :app:lintEmulatorDevDebug \
             :app:lintArm64Release \
@@ -97,6 +106,7 @@ jobs:
     name: Rootfs v2 Build, 16-KB ELF Gate & APKs
     runs-on: ubuntu-24.04
     needs: unit-lint-and-policy
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -114,7 +124,14 @@ jobs:
       - name: Install Debian rootfs & qemu dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y mmdebstrap qemu-user-static binfmt-support zstd xz-utils python3 llvm
+          sudo apt-get install -y mmdebstrap debian-archive-keyring qemu-user-static binfmt-support zstd xz-utils python3 llvm binutils
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDKM=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1)
+          if [ -n "$SDKM" ]; then
+            yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          fi
 
       - name: Restore cached rootfs archives
         id: rootfs-cache
@@ -140,6 +157,7 @@ jobs:
       - name: Build APKs & run M04 16-KB ELF + DOC-01 verification gate
         working-directory: android
         run: |
+          chmod +x gradlew
           ./gradlew \
             :app:assembleArm64Release \
             :app:assembleEmulatorDevRelease \
