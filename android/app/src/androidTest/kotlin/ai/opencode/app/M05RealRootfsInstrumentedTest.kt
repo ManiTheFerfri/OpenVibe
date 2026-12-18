@@ -56,7 +56,10 @@ class M05RealRootfsInstrumentedTest {
                 stageBTimeoutMs = 15_000L,
             ).getOrThrow()
 
-            assertTrue("Kernel must be >= 4.19", report.kernelMajor > 4 || (report.kernelMajor == 4 && report.kernelMinor >= 19))
+            assertTrue(
+                "Kernel must be >= 3.18, was ${report.kernelRelease}",
+                ProotSeccompSelfTester.isKernelSupported(report.kernelMajor, report.kernelMinor),
+            )
             assertTrue("Expected opencode version output to contain 2.5.1, got: ${report.opencodeVersion}", report.opencodeVersion.contains("2.5.1"))
             assertTrue(report.nodeCheckPassed)
 

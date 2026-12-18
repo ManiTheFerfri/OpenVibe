@@ -225,13 +225,13 @@ class M05BootstrapTests {
         val rootfs = File(root, "rootfs").apply { mkdirs() }
         val prefsRepo = newTestPrefs("sigsys")
 
-        // Legacy Linux 4.14 rejected as non-recoverable
+        // Pre-3.18 legacy Linux kernel rejected as non-recoverable
         val legacyTester = ProotSeccompSelfTester(
             context = RuntimeEnvironment.getApplication(),
             preferencesRepository = prefsRepo,
             filesDir = root,
             nativeLibraryDir = nativeDir,
-            kernelReleaseProvider = { "4.14.336-android9" },
+            kernelReleaseProvider = { "3.10.108-android6" },
             primaryAbiProvider = { "arm64-v8a" },
             processExecutor = { _, _, _ -> ProotCommandResult(0, "") },
         )
@@ -240,6 +240,31 @@ class M05BootstrapTests {
             BootstrapFailureReason.UNSUPPORTED_LEGACY_KERNEL,
             (legacyRes.exceptionOrNull() as BootstrapFailureException).reason,
         )
+
+        // Android 13+ vendor/custom-ROM 3.18 / 4.4 / 4.9 / 4.14 kernels pass sanity gate into PRoot probes,
+        // and Stage B SIGSYS (159) also triggers PROOT_NO_SECCOMP=1 retry + persistence.
+        for (supportedRelease in listOf("3.18.140-lineage", "4.4.302-perf", "4.14.190-perf-g7da93debc0ee")) {
+            val freshPrefs = newTestPrefs("k_${supportedRelease.replace('.', '_')}")
+            val stageBSigsysTester = ProotSeccompSelfTester(
+                context = RuntimeEnvironment.getApplication(),
+                preferencesRepository = freshPrefs,
+                filesDir = root,
+                nativeLibraryDir = nativeDir,
+                kernelReleaseProvider = { supportedRelease },
+                primaryAbiProvider = { "arm64-v8a" },
+                processExecutor = { args, env, _ ->
+                    val cmd = args.joinToString(" ")
+                    when {
+                        cmd.contains("opencode --version") && env["PROOT_NO_SECCOMP"] != "1" -> ProotCommandResult(159, "SIGSYS")
+                        cmd.contains("opencode --version") -> ProotCommandResult(0, "2.5.1\n")
+                        else -> ProotCommandResult(0, "")
+                    }
+                },
+            )
+            val report = stageBSigsysTester.verifyKernelAndGuestRuntimes(rootfs).getOrThrow()
+            assertTrue("Expected Stage B SIGSYS fallback on $supportedRelease", report.prootNoSeccompCompat)
+            assertTrue(freshPrefs.current().prootDisableSeccompCompat)
+        }
 
         // Stage A SIGSYS (159) triggers PROOT_NO_SECCOMP=1 retry & persistence; PROOT_WITH_LIBANDROID_SHMEM must stay unset
         val recordedEnvs = mutableListOf<Map<String, String>>()

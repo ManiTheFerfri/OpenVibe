@@ -9,6 +9,7 @@ import ai.opencode.core.ui.OpenCodeSecondaryButton
 import ai.opencode.core.ui.OpenCodeTextStyles
 import ai.opencode.core.ui.OpenCodeTheme
 import ai.opencode.core.ui.SFSymbol
+import ai.openvibe.android.engine.bootstrap.BootstrapFailureReason
 import ai.openvibe.android.engine.runtime.EngineRuntimeState
 import ai.openvibe.android.engine.runtime.EngineLifecycleSnapshot
 import ai.openvibe.android.feature.system.PriorityStatusBannerStack
@@ -161,7 +162,9 @@ fun OpenVibeRootNavHost(
                         )
                     }
 
-                    if (engineSnapshot.runtimeState == EngineRuntimeState.BOOTSTRAP_FAILED) {
+                    if (engineSnapshot.runtimeState == EngineRuntimeState.BOOTSTRAP_FAILED &&
+                        engineSnapshot.bootstrapFailureReason != BootstrapFailureReason.UNSUPPORTED_LEGACY_KERNEL
+                    ) {
                         OpenCodeSecondaryButton(
                             onClick = onRetryBootstrap,
                             modifier = Modifier

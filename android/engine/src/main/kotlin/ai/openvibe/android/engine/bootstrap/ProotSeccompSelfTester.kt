@@ -47,7 +47,7 @@ class ProotSeccompSelfTester(
             if (!isKernelSupported(major, minor)) {
                 throw BootstrapFailureException(
                     BootstrapFailureReason.UNSUPPORTED_LEGACY_KERNEL,
-                    "Unsupported Linux kernel '$kernelRelease' (minimum required: 4.19).",
+                    "Unsupported Linux kernel '$kernelRelease' (minimum required: 3.18).",
                 )
             }
 
@@ -79,84 +79,80 @@ class ProotSeccompSelfTester(
             val initialDisableSeccomp = currentPrefs.prootDisableSeccompCompat &&
                 currentPrefs.seccompTestedBuildFingerprint == fingerprint
 
-            // Stage A: /bin/true with automatic SIGSYS (31 / exit 159) seccomp compatibility fallback
+            // Stage A: /bin/true + Stage B: opencode --version & node sanity check.
+            // Any stage hitting SIGSYS (31 / exit 159) falls back to PROOT_NO_SECCOMP=1 once and persists it.
             var seccompCompat = initialDisableSeccomp
-            val stageA = runInProot(
-                prootBin = prootBin,
-                loaderBin = loaderBin,
-                prootTmpDir = prootTmpDir,
-                rootfsDir = rootfsDir,
-                unameRelease = unameArg,
-                disableSeccomp = seccompCompat,
-                guestCmd = listOf("/bin/true"),
-                timeoutMs = stageATimeoutMs,
-            )
-            if (stageA.exitCode != 0) {
-                val isSigsys = stageA.exitCode == 159 || stageA.output.contains("SIGSYS", ignoreCase = true)
+
+            suspend fun runStageProbeWithSeccompFallback(
+                stageName: String,
+                guestCmd: List<String>,
+                timeoutMs: Long,
+                validator: (ProotCommandResult) -> Boolean = { it.exitCode == 0 },
+                failureDetail: (ProotCommandResult) -> String,
+            ): ProotCommandResult {
+                val first = runInProot(
+                    prootBin = prootBin,
+                    loaderBin = loaderBin,
+                    prootTmpDir = prootTmpDir,
+                    rootfsDir = rootfsDir,
+                    unameRelease = unameArg,
+                    disableSeccomp = seccompCompat,
+                    guestCmd = guestCmd,
+                    timeoutMs = timeoutMs,
+                )
+                if (validator(first)) return first
+
+                val isSigsys = first.exitCode == 159 || first.output.contains("SIGSYS", ignoreCase = true)
                 if (!seccompCompat && isSigsys) {
                     seccompCompat = true
                     preferencesRepository.setSeccompState(
                         disableSeccompCompat = true,
                         buildFingerprint = fingerprint,
                     )
-                    val retryA = runInProot(
+                    val retryTimeoutMs = maxOf(timeoutMs, stageBTimeoutMs)
+                    val retried = runInProot(
                         prootBin = prootBin,
                         loaderBin = loaderBin,
                         prootTmpDir = prootTmpDir,
                         rootfsDir = rootfsDir,
                         unameRelease = unameArg,
                         disableSeccomp = true,
-                        guestCmd = listOf("/bin/true"),
-                        timeoutMs = stageBTimeoutMs,
+                        guestCmd = guestCmd,
+                        timeoutMs = retryTimeoutMs,
                     )
-                    if (retryA.exitCode != 0) {
-                        throw BootstrapFailureException(
-                            BootstrapFailureReason.PROOT_SELF_TEST_FAILED,
-                            "Stage A PRoot self-test failed even with PROOT_NO_SECCOMP=1 (exit=${retryA.exitCode}): ${retryA.output}",
-                        )
-                    }
-                } else {
+                    if (validator(retried)) return retried
                     throw BootstrapFailureException(
                         BootstrapFailureReason.PROOT_SELF_TEST_FAILED,
-                        "Stage A PRoot /bin/true failed (exit=${stageA.exitCode}, timedOut=${stageA.timedOut}): ${stageA.output}",
+                        "$stageName failed even with PROOT_NO_SECCOMP=1: ${failureDetail(retried)}",
                     )
                 }
+                throw BootstrapFailureException(
+                    BootstrapFailureReason.PROOT_SELF_TEST_FAILED,
+                    "$stageName failed: ${failureDetail(first)}",
+                )
             }
 
-            // Stage B: verify opencode --version and node inside PRoot
-            val opencodeProbe = runInProot(
-                prootBin = prootBin,
-                loaderBin = loaderBin,
-                prootTmpDir = prootTmpDir,
-                rootfsDir = rootfsDir,
-                unameRelease = unameArg,
-                disableSeccomp = seccompCompat,
+            runStageProbeWithSeccompFallback(
+                stageName = "Stage A PRoot /bin/true",
+                guestCmd = listOf("/bin/true"),
+                timeoutMs = stageATimeoutMs,
+                failureDetail = { "exit=${it.exitCode}, timedOut=${it.timedOut}: ${it.output}" },
+            )
+
+            val opencodeProbe = runStageProbeWithSeccompFallback(
+                stageName = "Stage B opencode --version probe",
                 guestCmd = listOf("/opt/opencode/bin/opencode", "--version"),
                 timeoutMs = stageBTimeoutMs,
+                validator = { it.exitCode == 0 && it.output.contains(expectedOpencodeVersion) },
+                failureDetail = { "exit=${it.exitCode}, timedOut=${it.timedOut}, expected=$expectedOpencodeVersion: ${it.output}" },
             )
-            if (opencodeProbe.exitCode != 0 || !opencodeProbe.output.contains(expectedOpencodeVersion)) {
-                throw BootstrapFailureException(
-                    BootstrapFailureReason.PROOT_SELF_TEST_FAILED,
-                    "Stage B opencode --version probe failed (exit=${opencodeProbe.exitCode}, expected=$expectedOpencodeVersion): ${opencodeProbe.output}",
-                )
-            }
 
-            val nodeProbe = runInProot(
-                prootBin = prootBin,
-                loaderBin = loaderBin,
-                prootTmpDir = prootTmpDir,
-                rootfsDir = rootfsDir,
-                unameRelease = unameArg,
-                disableSeccomp = seccompCompat,
+            runStageProbeWithSeccompFallback(
+                stageName = "Stage B node self-test",
                 guestCmd = listOf("/usr/local/bin/node", "-e", "if(1+1!==2)process.exit(1)"),
                 timeoutMs = stageBTimeoutMs,
+                failureDetail = { "exit=${it.exitCode}, timedOut=${it.timedOut}: ${it.output}" },
             )
-            if (nodeProbe.exitCode != 0) {
-                throw BootstrapFailureException(
-                    BootstrapFailureReason.PROOT_SELF_TEST_FAILED,
-                    "Stage B node self-test failed (exit=${nodeProbe.exitCode}): ${nodeProbe.output}",
-                )
-            }
 
             KernelSelfTestReport(
                 kernelRelease = kernelRelease,
@@ -225,8 +221,8 @@ class ProotSeccompSelfTester(
 
     companion object {
         const val BUNDLED_OPENCODE_VERSION = "2.5.1"
-        const val STAGE_A_TIMEOUT_MS = 2_000L
-        const val STAGE_B_TIMEOUT_MS = 8_000L
+        const val STAGE_A_TIMEOUT_MS = 5_000L
+        const val STAGE_B_TIMEOUT_MS = 20_000L
         private const val AT_HWCAP = 16L
         private const val HWCAP_CRC32 = 1L shl 7
 
@@ -242,8 +238,12 @@ class ProotSeccompSelfTester(
             return Triple(major, minor, patch)
         }
 
+        const val MIN_SUPPORTED_KERNEL_MAJOR = 3
+        const val MIN_SUPPORTED_KERNEL_MINOR = 18
+
         fun isKernelSupported(major: Int, minor: Int): Boolean =
-            major > 4 || (major == 4 && minor >= 19)
+            major > MIN_SUPPORTED_KERNEL_MAJOR ||
+                (major == MIN_SUPPORTED_KERNEL_MAJOR && minor >= MIN_SUPPORTED_KERNEL_MINOR)
 
         fun detectArm64HwcapCrc32(): Boolean {
             val auxv = File("/proc/self/auxv")
