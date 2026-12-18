@@ -190,7 +190,7 @@ fun WebScreen(
     val endpointSessionKey: String? = when (target) {
         is ChamberTarget.Local -> when (val s = target.state) {
             is OpenChamberServerState.Running ->
-                "${s.baseUrl}|${s.prootPid}|${target.activeWorkspaceDir}|${shortSessionDigest(s.uiPassword)}"
+                "${s.baseUrl}|${s.instanceId}|${s.prootPid}|${target.activeWorkspaceDir}|${shortSessionDigest(s.uiPassword)}"
             else -> null
         }
         is ChamberTarget.Remote -> if (target.credentialsLoading) {

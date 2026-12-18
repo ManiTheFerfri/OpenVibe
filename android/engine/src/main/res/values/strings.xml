@@ -4,6 +4,10 @@
     <string name="openvibe_channel_live_desc">Persistent agent progress, chronometer, and turn halt controls</string>
     <string name="openvibe_channel_alerts_name">OpenVibe Critical Alerts</string>
     <string name="openvibe_channel_alerts_desc">Interrupted turns, crash-loop notices, and update confirmations</string>
+    <string name="openvibe_channel_agent_alerts_name">OpenVibe Agent Notices</string>
+    <string name="openvibe_channel_agent_alerts_desc">Turn completion and background desktop notifications from OpenChamber</string>
+    <string name="openvibe_notif_migration_failed_title">OpenVibe update migration failed</string>
+    <string name="openvibe_notif_migration_failed_body">Post-update migration encountered an error. Open the app to repair or inspect logs.</string>
     <string name="openvibe_notif_public_active">OpenVibe • Coding task active</string>
     <string name="openvibe_notif_fgs_blocked_title">OpenVibe task interrupted</string>
     <string name="openvibe_notif_fgs_blocked_body">Background service blocked by system battery limits — Tap to resume</string>

@@ -14,7 +14,8 @@ import java.io.File
  * 2. `crash_forensics_log`: keeps newest 500 incidents within 90 days.
  * 3. `workspace_conflicts`: keeps newest 20 resolved conflict backups per file within 30 days
  *    (unresolved `resolved == 0` rows are never pruned). Deletes backup file BEFORE deleting Room row.
- * 4. `<filesDir>/rootfs/root/.local/share/opencode/{tool-output,log}/`: deletes entries older than 14 days.
+ * 4. `<filesDir>/rootfs/root/.local/share/opencode/{tool-output,log}/` and
+ *    `<filesDir>/runtime/guest_home/.local/share/opencode/{tool-output,log}/`: deletes entries older than 14 days.
  */
 class StorageRetentionPruner(
     private val database: OpenVibeCoreDatabase,
@@ -151,13 +152,19 @@ class StorageRetentionPruner(
     private fun pruneOldOpenCodeData(nowMs: Long): Int {
         val cutoffMs = nowMs - OPENCODE_LOG_RETENTION_MS
         var count = 0
-        for (subDirName in listOf("tool-output", "log")) {
-            val dir = File(filesDir, "rootfs/root/.local/share/opencode/$subDirName")
-            if (!dir.isDirectory) continue
-            dir.listFiles()?.forEach { child ->
-                if (child.lastModified() in 1 until cutoffMs) {
-                    if (if (child.isDirectory) child.deleteRecursively() else child.delete()) {
-                        count++
+        val homeRoots = listOf(
+            "rootfs/root/.local/share/opencode",
+            "runtime/guest_home/.local/share/opencode",
+        )
+        for (homeRoot in homeRoots) {
+            for (subDirName in listOf("tool-output", "log")) {
+                val dir = File(filesDir, "$homeRoot/$subDirName")
+                if (!dir.isDirectory) continue
+                dir.listFiles()?.forEach { child ->
+                    if (child.lastModified() in 1 until cutoffMs) {
+                        if (if (child.isDirectory) child.deleteRecursively() else child.delete()) {
+                            count++
+                        }
                     }
                 }
             }

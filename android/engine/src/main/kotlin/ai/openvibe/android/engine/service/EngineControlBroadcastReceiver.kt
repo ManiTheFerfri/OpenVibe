@@ -34,6 +34,9 @@ object EngineControlBridge {
     @Volatile
     var postUpdateMigrationHandler: (suspend () -> Unit)? = null
 
+    @Volatile
+    var isAppInForeground: Boolean = true
+
     private val _isForegroundServiceActive = MutableStateFlow(false)
     val isForegroundServiceActive: StateFlow<Boolean> = _isForegroundServiceActive.asStateFlow()
 
@@ -53,6 +56,7 @@ object EngineControlBridge {
         ignoredStaleIntentsCount = 0
         lastHandledAction = null
         postUpdateMigrationHandler = null
+        isAppInForeground = true
         _isForegroundServiceActive.value = false
     }
 }

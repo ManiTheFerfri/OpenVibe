@@ -2,6 +2,7 @@ package ai.opencode.app
 
 import ai.opencode.core.dependencies.AppContext
 import ai.opencode.core.dependencies.DependencyValues
+import ai.opencode.core.dependencies.VoiceAvailability
 import ai.opencode.core.haptics.AudioSessionHaptics
 import ai.opencode.core.log.AppLog
 import ai.opencode.core.scene.ActiveScene
@@ -69,6 +70,7 @@ class OpenCodeApplication : Application(), Configuration.Provider {
             .build()
 
     private var started = false
+    private var unlockReceiver: BroadcastReceiver? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -79,13 +81,15 @@ class OpenCodeApplication : Application(), Configuration.Provider {
             return
         }
         // Started before the first unlock: the app's storage opens at unlock.
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                startUp()
+            }
+        }
+        unlockReceiver = receiver
         ContextCompat.registerReceiver(
             this,
-            object : BroadcastReceiver() {
-                override fun onReceive(context: Context, intent: Intent) {
-                    startUp()
-                }
-            },
+            receiver,
             IntentFilter(Intent.ACTION_USER_UNLOCKED),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
@@ -109,6 +113,10 @@ class OpenCodeApplication : Application(), Configuration.Provider {
     private fun startUp() {
         if (started) return
         started = true
+        unlockReceiver?.let { rx ->
+            runCatching { unregisterReceiver(rx) }
+            unlockReceiver = null
+        }
         // Compose Foundation 1.12.1 crashes on mouse presses after the last of multiple selectable texts.
         ComposeFoundationFlags.isMouseSelectionBetweenTextEnabled = false
         DependencyValues.installRoot {
@@ -119,13 +127,7 @@ class OpenCodeApplication : Application(), Configuration.Provider {
                 installedVersionCode = BuildConfig.VERSION_CODE.toLong(),
                 installedRootfsSchemaVersion = 2,
             )
-        }
-        // Cold-start invariant: restore persisted workspace lock state synchronously (< 1 ms)
-        // from active_lock.state before any UI composable or background worker starts.
-        dependency(WorkspaceLockCoordinator)
-        // The batcher prepares streaming Markdown and records every event into the agent activity
-        // ledger.
-        DependencyValues.installRoot {
+            // The batcher prepares streaming Markdown and records every event into the agent activity ledger.
             val markdown = this[EventBatcherHooks].withMarkdownStream()
             this[EventBatcherHooks] = EventBatcherHooks(
                 prepareMarkdown = markdown.prepareMarkdown,
@@ -135,6 +137,9 @@ class OpenCodeApplication : Application(), Configuration.Provider {
                 },
             )
         }
+        // Cold-start invariant: restore persisted workspace lock state synchronously (< 1 ms)
+        // from active_lock.state before any UI composable or background worker starts.
+        dependency(WorkspaceLockCoordinator)
         // Foreground/background phases for retries and reconnects, from the first activity start.
         AppPhases.install(this)
         // The app's windows, from the first activity: the one in use and the one a URL opens beside.
@@ -154,16 +159,22 @@ class OpenCodeApplication : Application(), Configuration.Provider {
         AppLog.app.notice { "Launch: ${AppVersion.current.label}, ${device.distribution}, ${device.model}, ${device.system}" }
         // A call, a recording or a followed run never outlives its process: end any ongoing
         // notification a killed process left behind.
-        val voiceActivity = dependency(VoiceLiveActivityClient)
-        val dictationActivity = dependency(DictationLiveActivityClient)
+        val voiceEnabled = VoiceAvailability.liveValue
         val sessionActivity = dependency(SessionLiveActivityClient)
-        launchScope.launch { voiceActivity.endAll() }
-        launchScope.launch { dictationActivity.endAll() }
         launchScope.launch { sessionActivity.endAll() }
-        // A call log a previous process left in progress is saved as interrupted, off the main
-        // thread. Resolved after AppDependencies so the recorder gets the installed uploader.
-        val voiceCallLog = dependency(VoiceCallLogClient)
-        launchScope.launch(Dispatchers.IO) { voiceCallLog.recoverInterrupted() }
+        val voiceCallLog = if (voiceEnabled) {
+            val voiceActivity = dependency(VoiceLiveActivityClient)
+            val dictationActivity = dependency(DictationLiveActivityClient)
+            launchScope.launch { voiceActivity.endAll() }
+            launchScope.launch { dictationActivity.endAll() }
+            // A call log a previous process left in progress is saved as interrupted, off the main
+            // thread. Resolved after AppDependencies so the recorder gets the installed uploader.
+            dependency(VoiceCallLogClient).also { client ->
+                launchScope.launch(Dispatchers.IO) { client.recoverInterrupted() }
+            }
+        } else {
+            null
+        }
         // Remembered image shapes are read off the main thread.
         AgentImageSizeCache.live.warm()
         // Run file-before-row retention cleanup off the main thread at startup.
@@ -171,14 +182,19 @@ class OpenCodeApplication : Application(), Configuration.Provider {
             runCatching {
                 StorageRetentionPruner(
                     database = dependency(OpenVibeCoreDatabase),
-                    filesDir = filesDir,
+                    filesDir = File(filesDir, "openvibe"),
                     clock = dependency(MonotonicClock),
                 ).pruneAll()
+            }.onFailure { err ->
+                AppLog.app.error { "Startup retention prune failed: ${err.message ?: err.javaClass.simpleName}" }
             }
         }
         launchScope.launch {
             AppPhases.phases().collect { phase ->
-                if (phase == AppPhase.Background) launch(Dispatchers.IO) { voiceCallLog.persistOpenCalls() }
+                EngineControlBridge.isAppInForeground = (phase == AppPhase.Active)
+                if (phase == AppPhase.Background && voiceCallLog != null) {
+                    launch(Dispatchers.IO) { voiceCallLog.persistOpenCalls() }
+                }
             }
         }
         val thermalMonitor = dependency(ThermalMonitorRepository)
@@ -220,13 +236,13 @@ class OpenCodeApplication : Application(), Configuration.Provider {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (!started) return
+        if (!started || !ai.openvibe.android.app.OpenVibeEngineCoordinator.hasLiveInstance) return
         @Suppress("DEPRECATION")
         val shouldTrim = level >= TRIM_MEMORY_BACKGROUND || level == TRIM_MEMORY_RUNNING_LOW
         if (shouldTrim) {
             runCatching {
                 val coordinator = dependency(ai.openvibe.android.app.OpenVibeEngineCoordinator)
-                coordinator.trimInactiveWebViews("local")
+                coordinator.trimInactiveWebViews(coordinator.activeChamberTargetId)
             }
         }
     }

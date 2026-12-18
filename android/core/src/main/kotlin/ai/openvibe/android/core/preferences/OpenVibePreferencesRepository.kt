@@ -89,8 +89,10 @@ class OpenVibePreferencesRepository(
         },
     )
 
+    private val totalPhysicalRamBytes: Long by lazy { totalRamBytesProvider() }
+
     val isHighRamDevice: Boolean
-        get() = totalRamBytesProvider() > EIGHT_GIB_BYTES
+        get() = totalPhysicalRamBytes > EIGHT_GIB_BYTES
 
     val preferences: Flow<OpenVibePreferences> = dataStore.data.map { prefs ->
         val rawExperimentalLsp = prefs[KEY_ENABLE_EXPERIMENTAL_LSP_HIGH_RAM] ?: false

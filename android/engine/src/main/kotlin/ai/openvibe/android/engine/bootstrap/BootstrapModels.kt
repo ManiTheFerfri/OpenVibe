@@ -22,6 +22,8 @@ data class RootfsPackageMeta(
     val compressedSha256Hex: String,
     @SerialName("shim_count")
     val shimCount: Int,
+    @SerialName("openchamber_bundled_version")
+    val openchamberBundledVersion: String = "",
 )
 
 @Serializable
@@ -42,6 +44,8 @@ data class InstalledRootfsManifest(
     val link2symlinkRequired: Boolean,
     @SerialName("extracted_entries")
     val extractedEntries: Int,
+    @SerialName("openchamber_bundled_version")
+    val openchamberBundledVersion: String = "",
 )
 
 data class BootstrapProgress(

@@ -21,6 +21,11 @@ import ai.openvibe.android.engine.runtime.OpenChamberStartConfig
 import ai.openvibe.android.engine.runtime.ProotProcessScanner
 import android.app.Application
 import android.os.Build
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -210,8 +215,12 @@ class OpenChamberServerManagerTests {
         val rootfs = File(root, "rootfs").apply {
             File(this, "opt/opencode/bin").mkdirs()
             File(this, "usr/local/bin").mkdirs()
+            File(this, "opt/openvibe").mkdirs()
+            File(this, "usr/local/lib/node_modules/@openchamber/web/build/bin").mkdirs()
             File(this, "opt/opencode/bin/opencode").writeText("oc")
             File(this, "usr/local/bin/node").writeText("nd")
+            File(this, "opt/openvibe/android-shim.cjs").writeText("// shim")
+            File(this, "usr/local/lib/node_modules/@openchamber/web/build/bin/cli.js").writeText("// cli")
         }
         val spawnCount = AtomicInteger(0)
         val tester = ProotSeccompSelfTester(
@@ -234,6 +243,128 @@ class OpenChamberServerManagerTests {
         // Second verification for identical fingerprint + rootfs sha must short-circuit with 0 spawns
         tester.verifyKernelAndGuestRuntimes(rootfs, rootfsSha256Hex = sha).getOrThrow()
         assertEquals(3, spawnCount.get())
+
+        // Removing android-shim.cjs must invalidate cache and trigger re-verification
+        File(rootfs, "opt/openvibe/android-shim.cjs").delete()
+        tester.verifyKernelAndGuestRuntimes(rootfs, rootfsSha256Hex = sha).getOrThrow()
+        assertEquals(6, spawnCount.get())
+    }
+
+    @Test
+    fun sigsysDetectionIsStrictAndSeccompFallbackOnlyPersistsAfterRetrySuccess() = runBlocking {
+        assertFalse(ProotSeccompSelfTester.isSigsysExit(1, "user prompt mentioned sigsys documentation"))
+        assertFalse(ProotSeccompSelfTester.isSigsysExit(1, "desigsys helper error"))
+        assertTrue(ProotSeccompSelfTester.isSigsysExit(159, ""))
+        assertTrue(ProotSeccompSelfTester.isSigsysExit(1, "Bad system call"))
+        assertTrue(ProotSeccompSelfTester.isSigsysExit(1, "killed by SIGSYS"))
+        assertTrue(ProotSeccompSelfTester.isSigsysExit(1, "Terminated by signal 31"))
+
+        val root = tempDir.newFolder("seccomp-fail-retry")
+        val nativeDir = File(root, "native").apply { mkdirs() }
+        File(nativeDir, "libproot.so").writeText("elf")
+        File(nativeDir, "libproot_loader.so").writeText("elf")
+        val rootfs = File(root, "rootfs").apply { mkdirs() }
+        val prefs = newPrefs("seccomp-fail-retry")
+
+        val tester = ProotSeccompSelfTester(
+            context = RuntimeEnvironment.getApplication(),
+            preferencesRepository = prefs,
+            filesDir = root,
+            nativeLibraryDir = nativeDir,
+            kernelReleaseProvider = { "5.10.168-android13" },
+            primaryAbiProvider = { "arm64-v8a" },
+            processExecutor = ProotProcessExecutor { args, env, _ ->
+                if (args.any { it.contains("opencode") }) {
+                    if (env["PROOT_NO_SECCOMP"] == "1") ProotCommandResult(1, "still broken")
+                    else ProotCommandResult(159, "Bad system call")
+                } else {
+                    ProotCommandResult(0, "")
+                }
+            },
+        )
+        val res = tester.verifyKernelAndGuestRuntimes(rootfs, rootfsSha256Hex = "b".repeat(64))
+        assertTrue(res.isFailure)
+        assertFalse("Must NOT persist prootDisableSeccompCompat when retry fails", prefs.current().prootDisableSeccompCompat)
+    }
+
+    @Test
+    fun serverManagerCancelOnStopAndUniqueInstanceIdAndSingleReap() = runBlocking {
+        val root = tempDir.newFolder("cancel-stop")
+        val nativeDir = File(root, "native").apply { mkdirs() }
+        File(nativeDir, "libproot.so").writeText("elf")
+        File(nativeDir, "libproot_loader.so").writeText("elf")
+        val filesRoot = File(root, "files").apply { mkdirs() }
+        File(filesRoot, "rootfs").mkdirs()
+
+        val cfg = GuestConfigSynthesizer { "[OPENVIBE-ANDROID-PROOT-CONSTITUTION-V3_3]\n" }
+            .synthesizeOpenCodeV2Config(
+                interceptorPort = 4097,
+                proxyToken = "tok123",
+                activeProfile = ApiProfile.ZEN_FREE_TIER,
+                activeModelId = "opencode/big-pickle",
+                enableExperimentalLsp = false,
+                guestConfigDir = File(filesRoot, "runtime/guest_config"),
+            )
+
+        val scanCount = AtomicInteger(0)
+        val fakeProc = File(root, "proc").apply { mkdirs() }
+        val scanner = ProotProcessScanner(
+            filesDir = filesRoot,
+            procRootDir = fakeProc,
+            selfPidProvider = { 100 },
+            selfUidProvider = { 10042 },
+            signalSender = { _, _ -> scanCount.incrementAndGet() },
+        )
+        val processStarted = CountDownLatch(1)
+        val manager = OpenChamberServerManager(
+            filesDir = filesRoot,
+            specBuilder = OpenChamberLaunchSpecBuilder(
+                filesDir = filesRoot,
+                nativeLibraryDir = nativeDir,
+                kernelReleaseProvider = { "5.10.168-android13" },
+                primaryAbiProvider = { "arm64-v8a" },
+                procStatReadableProvider = { true },
+            ),
+            preferencesRepository = newPrefs("cancel-stop"),
+            lifecycleRepository = EngineLifecycleRepository(),
+            processScanner = scanner,
+            processStarter = OpenChamberProcessStarter {
+                processStarted.countDown()
+                object : ManagedProcess {
+                    @Volatile var alive = true
+                    override val pidCompat: Int = 7001
+                    override val isAlive: Boolean get() = alive
+                    override val exitCodeOrNull: Int? get() = if (alive) null else 0
+                    override fun readOutputLines(onLine: (String) -> Unit): Thread =
+                        Thread {}.apply { start() }
+                    override fun destroyTree(scanner: ProotProcessScanner?) {
+                        alive = false
+                    }
+                }
+            },
+            healthProber = OpenChamberHealthProber { null },
+            portAllocator = { 14557 },
+        )
+
+        val req = OpenChamberStartConfig(
+            synthesizedConfig = cfg,
+            workspaceGuestDir = "/root/projects-private",
+            workspaceHostDir = "/root/projects-private",
+        )
+        val startScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val startJob = startScope.async { manager.startOrReuse(req) }
+        try {
+            assertTrue("Expected process to start quickly", processStarted.await(3, TimeUnit.SECONDS))
+            val stopStartMs = System.currentTimeMillis()
+            manager.stop()
+            val elapsedMs = System.currentTimeMillis() - stopStartMs
+            assertTrue("stop() must cancel active startup quickly, took ${elapsedMs}ms", elapsedMs < 5_000L)
+            assertEquals(OpenChamberServerState.Stopped, manager.state.value)
+        } finally {
+            startJob.cancel()
+            startScope.cancel()
+        }
+        assertEquals(0, scanCount.get())
     }
 
     @Test
@@ -348,6 +479,7 @@ class OpenChamberServerManagerTests {
         ).getOrThrow()
 
         assertTrue(manager.state.value is OpenChamberServerState.Running)
+        assertTrue("instanceId must be non-blank", running.instanceId.isNotBlank())
         assertEquals("http://127.0.0.1:14555", running.baseUrl)
         assertEquals(2, specsSeen.size)
         assertFalse(specsSeen[0].containsKey("PROOT_NO_SECCOMP"))

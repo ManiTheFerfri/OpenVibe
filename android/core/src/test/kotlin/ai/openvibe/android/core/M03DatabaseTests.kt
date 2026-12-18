@@ -418,4 +418,29 @@ class M03DatabaseTests {
             db.close()
         }
     }
+
+    @Test
+    fun prunerCleansOldRuntimeGuestHomeOpenCodeLogsAndToolOutput(): Unit = runBlocking {
+        val (db, root) = openTestDb()
+        try {
+            val nowMs = 1_800_000_000_000L
+            val clock = TestMonotonicClock(epochMs = nowMs)
+            val oldTime = nowMs - (15L * 86_400_000L)
+            val freshTime = nowMs - (2L * 86_400_000L)
+
+            val guestLogDir = File(root, "runtime/guest_home/.local/share/opencode/log").apply { mkdirs() }
+            val guestToolDir = File(root, "runtime/guest_home/.local/share/opencode/tool-output").apply { mkdirs() }
+            val oldLog = File(guestLogDir, "old.log").apply { writeText("old"); setLastModified(oldTime) }
+            val freshLog = File(guestLogDir, "fresh.log").apply { writeText("fresh"); setLastModified(freshTime) }
+            val oldTool = File(guestToolDir, "old.out").apply { writeText("old"); setLastModified(oldTime) }
+
+            val summary = StorageRetentionPruner(db, root, clock).pruneAll()
+            assertEquals(2, summary.prunedOpenCodeFiles)
+            assertFalse(oldLog.exists())
+            assertFalse(oldTool.exists())
+            assertTrue(freshLog.exists())
+        } finally {
+            db.close()
+        }
+    }
 }

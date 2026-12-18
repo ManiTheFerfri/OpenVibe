@@ -56,8 +56,14 @@ class EmbeddedEngineRuntimeControllerTests {
         File(rootfs, "usr/local/bin").mkdirs()
         File(rootfs, "opt/openvibe").mkdirs()
         File(rootfs, "usr/local/lib/node_modules/@openchamber/web/build/bin").mkdirs()
-        File(rootfs, "opt/opencode/bin/opencode").writeText("stub")
-        File(rootfs, "usr/local/bin/node").writeText("stub")
+        File(rootfs, "opt/opencode/bin/opencode").apply {
+            writeText("stub")
+            setExecutable(true)
+        }
+        File(rootfs, "usr/local/bin/node").apply {
+            writeText("stub")
+            setExecutable(true)
+        }
         File(rootfs, "opt/opencode/bin/openvibe-opencode-bridge.mjs").writeText("stub")
         File(rootfs, "opt/openvibe/android-shim.cjs").writeText("stub")
         File(rootfs, "usr/local/lib/node_modules/@openchamber/web/build/bin/cli.js").writeText("stub")
@@ -71,6 +77,7 @@ class EmbeddedEngineRuntimeControllerTests {
             installedAtEpochMs = 1_700_000_000_000L,
             link2symlinkRequired = false,
             extractedEntries = meta.inodeCount.toInt(),
+            openchamberBundledVersion = meta.openchamberBundledVersion,
         )
         File(rootfs, AssetRootfsVerifyAndExtractor.MANIFEST_FILENAME)
             .writeText(json.encodeToString(InstalledRootfsManifest.serializer(), installed))

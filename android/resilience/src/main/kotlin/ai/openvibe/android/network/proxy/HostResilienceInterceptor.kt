@@ -194,6 +194,16 @@ class HostResilienceInterceptor(
         _pendingDuplicateHolds.update { list -> list.filterNot { it.turnUuid == turnUuid } }
     }
 
+    fun cancelAllInFlightUpstreamCalls(): Int {
+        val calls = activeCallsByTurn.values.toList()
+        activeCallsByTurn.clear()
+        calls.forEach { runCatching { it.cancel() } }
+        pendingHoldDecisions.values.forEach { it.complete(false) }
+        pendingHoldDecisions.clear()
+        _pendingDuplicateHolds.value = emptyList()
+        return calls.size
+    }
+
     fun resolveDuplicateToolHold(turnUuid: String, toolCallId: String, approved: Boolean) {
         val key = "$turnUuid:$toolCallId"
         pendingHoldDecisions.remove(key)?.complete(approved)

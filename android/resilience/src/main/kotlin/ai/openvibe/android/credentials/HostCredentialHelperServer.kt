@@ -283,6 +283,7 @@ class HostCredentialHelperServer(
         projectUuid: String,
         record: SshP256CredentialRecord,
         boundHostkeySha256: String?,
+        timeoutOverrideMs: Long? = null,
     ): Boolean {
         val nowElapsed = clock.elapsedRealtime()
         val key = sshGrantMapKey(projectUuid, record.credId)
@@ -311,6 +312,7 @@ class HostCredentialHelperServer(
             targetHost = record.allowedHosts.firstOrNull() ?: "ssh-remote",
             repoPath = boundHostkeySha256 ?: "",
             hostkeySha256 = boundHostkeySha256,
+            timeoutOverrideMs = timeoutOverrideMs,
         )
         if (!approved) {
             return false
@@ -402,7 +404,9 @@ class HostCredentialHelperServer(
         targetHost: String,
         repoPath: String,
         hostkeySha256: String?,
+        timeoutOverrideMs: Long? = null,
     ): Boolean {
+        val effectiveTimeoutMs = (timeoutOverrideMs ?: approvalTimeoutMs).coerceAtLeast(1L)
         val now = clock.elapsedRealtime()
         val requestId = UUID.randomUUID().toString()
         val req = CredentialGrantApprovalRequest(
@@ -416,19 +420,22 @@ class HostCredentialHelperServer(
             hostkeySha256 = hostkeySha256,
             defaultDeny = true,
             createdAtElapsedMs = now,
-            deadlineElapsedMs = now + approvalTimeoutMs,
+            deadlineElapsedMs = now + effectiveTimeoutMs,
         )
         val deferred = CompletableDeferred<Boolean>()
         pendingApprovalsById[requestId] = PendingApprovalEntry(req, deferred)
         publishPendingApprovals()
         approvalListener?.invoke(req)
 
-        val result = withTimeoutOrNull(approvalTimeoutMs) {
-            deferred.await()
-        } ?: false
-        pendingApprovalsById.remove(requestId)
-        publishPendingApprovals()
-        return result
+        return try {
+            withTimeoutOrNull(effectiveTimeoutMs) {
+                deferred.await()
+            } ?: false
+        } finally {
+            if (pendingApprovalsById.remove(requestId) != null) {
+                publishPendingApprovals()
+            }
+        }
     }
 
     private fun publishPendingApprovals() {

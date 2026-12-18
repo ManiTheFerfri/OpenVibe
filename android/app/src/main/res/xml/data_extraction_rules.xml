@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="file" path="openvibe/" />
+        <exclude domain="file" path="datastore/" />
         <exclude domain="file" path="rootfs/" />
         <exclude domain="file" path="rootfs_staging/" />
         <exclude domain="file" path="rootfs_rollback_backup/" />
@@ -16,6 +18,8 @@
         <exclude domain="file" path="documents/" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="file" path="openvibe/" />
+        <exclude domain="file" path="datastore/" />
         <exclude domain="file" path="rootfs/" />
         <exclude domain="file" path="rootfs_staging/" />
         <exclude domain="file" path="rootfs_rollback_backup/" />

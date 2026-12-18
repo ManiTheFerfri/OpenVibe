@@ -59,7 +59,15 @@ class TelemetryNotificationController(
             description = context.getString(R.string.openvibe_channel_alerts_desc)
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
-        notificationManager.createNotificationChannels(listOf(liveChannel, alertsChannel))
+        val agentAlertsChannel = NotificationChannel(
+            CHANNEL_AGENT_ALERTS,
+            context.getString(R.string.openvibe_channel_agent_alerts_name),
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = context.getString(R.string.openvibe_channel_agent_alerts_desc)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        }
+        notificationManager.createNotificationChannels(listOf(liveChannel, alertsChannel, agentAlertsChannel))
     }
 
     fun buildLiveNotification(
@@ -162,6 +170,17 @@ class TelemetryNotificationController(
             notificationId = CRITICAL_ALERT_FGS_BLOCKED_ID,
             title = context.getString(R.string.openvibe_notif_fgs_blocked_title),
             body = context.getString(R.string.openvibe_notif_fgs_blocked_body),
+            projectUuid = null,
+        )
+    }
+
+    fun postMigrationFailedNotification(detail: String?) {
+        val baseBody = context.getString(R.string.openvibe_notif_migration_failed_body)
+        val body = if (detail.isNullOrBlank()) baseBody else "$baseBody\n${detail.take(160)}"
+        postCriticalAlert(
+            notificationId = CRITICAL_ALERT_MIGRATION_FAILED_ID,
+            title = context.getString(R.string.openvibe_notif_migration_failed_title),
+            body = body,
             projectUuid = null,
         )
     }
@@ -295,9 +314,11 @@ class TelemetryNotificationController(
     companion object {
         const val CHANNEL_LIVE_TELEMETRY = "openvibe_live_telemetry_v1"
         const val CHANNEL_CRITICAL_ALERTS = "openvibe_critical_alerts_v1"
+        const val CHANNEL_AGENT_ALERTS = "openvibe_agent_alerts_v1"
         const val TELEMETRY_NOTIFICATION_ID = 409601
         const val CRITICAL_ALERT_FGS_BLOCKED_ID = 409650
         const val CRITICAL_ALERT_REBOOT_UNFINISHED_ID = 409651
+        const val CRITICAL_ALERT_MIGRATION_FAILED_ID = 409652
 
         const val HALT_PENDING_INTENT_BASE_REQ_CODE = 409602
         const val RETRY_PENDING_INTENT_BASE_REQ_CODE = 419602

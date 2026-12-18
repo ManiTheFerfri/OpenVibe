@@ -42,6 +42,8 @@ import ai.openvibe.android.network.proxy.HostGitHttpProxy
 import ai.openvibe.android.network.proxy.HostResilienceInterceptor
 import ai.openvibe.android.network.proxy.PreFlushToolWalRecorder
 import ai.openvibe.android.network.proxy.ProxyTurnContext
+import ai.openvibe.android.recovery.CrashCauseCategory
+import ai.openvibe.android.recovery.LmkdForensicsCollector
 import ai.openvibe.android.web.OpenChamberWebViewPool
 import ai.openvibe.android.web.WebSessionProfiles
 import ai.openvibe.android.workspace.direct.DirectPhoneStorageManager
@@ -53,6 +55,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Uri
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -66,8 +69,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Unified OpenVibe runtime coordinator unifying:
@@ -83,7 +90,22 @@ class OpenVibeEngineCoordinator(
     private val appFilesRoot = File(context.filesDir, "openvibe")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val coordinatorMutex = Mutex()
-    private val notifyCounter = AtomicInteger(409800)
+    private val notifyRingIndex = AtomicInteger(0)
+    private val lastDesktopNotifyElapsedMs = AtomicLong(0L)
+    private val turnSequence = AtomicLong(0L)
+
+    @Volatile
+    var activeChamberTargetId: String = RemoteChamberStore.LOCAL_CHAMBER_ID
+        private set
+
+    private val telemetryNotifications by lazy {
+        TelemetryNotificationController(context, clock).also { it.ensureChannelsCreated() }
+    }
+    private val forensicsCollector by lazy {
+        LmkdForensicsCollector(context, prefsRepo, clock)
+    }
+    @Volatile
+    private var coldStartExitChecked = false
 
     val prefsRepo by lazy { dependency(OpenVibePreferencesRepository) }
     val vault by lazy { dependency(EncryptedCredentialsVault) }
@@ -124,6 +146,7 @@ class OpenVibeEngineCoordinator(
             lifecycleRepository = engineRepo,
             scope = scope,
             onDesktopNotification = { ev -> postDesktopNotification(ev.title, ev.body) },
+            clock = clock,
         )
     }
 
@@ -137,10 +160,18 @@ class OpenVibeEngineCoordinator(
     val hasAllFilesAccess: StateFlow<Boolean> = _hasAllFilesAccess.asStateFlow()
 
     private val guestHomeDir: File
-        get() = File(appFilesRoot, "runtime/guest_home").apply { mkdirs() }
+        get() = File(appFilesRoot, "runtime/guest_home").also { it.mkdirs() }
 
     private val _activeWorkspace = MutableStateFlow(
-        storageManager.resolveWorkspaceBinding(OpenVibePreferencesRepository.DEFAULT_PHONE_WORKSPACE_PATH, guestHomeDir),
+        ResolvedPhoneWorkspace(
+            requestedPath = OpenVibePreferencesRepository.DEFAULT_PHONE_WORKSPACE_PATH,
+            hostPath = OpenVibePreferencesRepository.DEFAULT_PHONE_WORKSPACE_PATH,
+            guestWorkDir = OpenVibePreferencesRepository.DEFAULT_PHONE_WORKSPACE_PATH,
+            displayLabel = "OpenVibe/projects",
+            isPrivateGuest = false,
+            extraBindSpecs = emptyList(),
+            missingAllFilesPermission = !_hasAllFilesAccess.value,
+        ),
     )
     val activeWorkspace: StateFlow<ResolvedPhoneWorkspace> = _activeWorkspace.asStateFlow()
 
@@ -163,18 +194,45 @@ class OpenVibeEngineCoordinator(
         _lastNotice.value = null
     }
 
-    suspend fun initializeStateOnly() {
+    suspend fun initializeStateOnly() = withContext(Dispatchers.IO) {
         _hasAllFilesAccess.value = storageManager.hasAllFilesAccess()
         if (_hasAllFilesAccess.value) {
-            storageManager.ensureDefaultWorkspaceExists()
+            storageManager.ensureDefaultWorkspaceExists().onFailure { err ->
+                Log.w(TAG, "Unable to create default workspace directory", err)
+                _lastNotice.value = "Could not create default workspace folder: ${err.message ?: err.javaClass.simpleName}"
+            }
         }
         val prefs = prefsRepo.current()
+        activeChamberTargetId = prefs.activeChamberTargetId.ifBlank { RemoteChamberStore.LOCAL_CHAMBER_ID }
         _activeWorkspace.value = storageManager.resolveWorkspaceBinding(prefs.activeWorkspaceHostPath, guestHomeDir)
         _recentWorkspaces.value = ensureBaselineRecents(
             storageManager.parseRecentWorkspaces(prefs.recentWorkspacePathsJson),
         )
         remoteChamberStore.load()
         refreshApiKeyPresence()
+        checkPreviousProcessExitOnce()
+    }
+
+    private suspend fun checkPreviousProcessExitOnce() {
+        if (coldStartExitChecked) return
+        coldStartExitChecked = true
+        runCatching {
+            val report = forensicsCollector.inspectLatestExitForensics() ?: return
+            val notice = when {
+                report.shouldWarnPhantomKiller || report.category == CrashCauseCategory.PHANTOM_PROCESS_KILL ->
+                    "Previous session was stopped by Android's background process killer. Disable battery restrictions to keep long runs alive."
+                report.category == CrashCauseCategory.LMKD_LOW_MEMORY ->
+                    "Previous session was closed by Android due to low memory. Closing background apps can help stability."
+                report.category == CrashCauseCategory.OEM_EXCESSIVE_KILL ->
+                    "Previous session was terminated by device battery optimization."
+                else -> null
+            }
+            if (notice != null && _lastNotice.value == null) {
+                _lastNotice.value = notice
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed checking previous process exit reason", err)
+        }
     }
 
     suspend fun bootAndStartLocalIfNeeded(forceRestart: Boolean = false): Result<OpenChamberServerState.Running> =
@@ -184,19 +242,27 @@ class OpenVibeEngineCoordinator(
         }
 
     suspend fun refreshStorageAccessAndReconcile() = coordinatorMutex.withLock {
-        val prev = _hasAllFilesAccess.value
-        val now = storageManager.hasAllFilesAccess()
-        _hasAllFilesAccess.value = now
-        if (now) {
-            storageManager.ensureDefaultWorkspaceExists()
-        }
-        val prefs = prefsRepo.current()
-        val resolved = storageManager.resolveWorkspaceBinding(prefs.activeWorkspaceHostPath, guestHomeDir)
-        _activeWorkspace.value = resolved
-        if (!prev && now && !resolved.isPrivateGuest) {
-            // Permission was just granted; restart local server with real phone folder bind
-            if (bootstrapController.state.value is BootstrapUiState.Ready) {
-                startLocalEngineLocked(forceRestart = true)
+        withContext(Dispatchers.IO) {
+            val prev = _hasAllFilesAccess.value
+            val now = storageManager.hasAllFilesAccess()
+            _hasAllFilesAccess.value = now
+            if (now) {
+                storageManager.ensureDefaultWorkspaceExists().onFailure { err ->
+                    Log.w(TAG, "Unable to create default workspace after permission grant", err)
+                    _lastNotice.value = "Could not create default workspace folder: ${err.message ?: err.javaClass.simpleName}"
+                }
+                if (_lastNotice.value?.startsWith("Grant All Files Access") == true) {
+                    _lastNotice.value = null
+                }
+            }
+            val prefs = prefsRepo.current()
+            val resolved = storageManager.resolveWorkspaceBinding(prefs.activeWorkspaceHostPath, guestHomeDir)
+            _activeWorkspace.value = resolved
+            if (!prev && now && !resolved.isPrivateGuest && activeChamberTargetId == RemoteChamberStore.LOCAL_CHAMBER_ID) {
+                // Permission was just granted while local chamber is active; restart with real phone folder bind
+                if (bootstrapController.state.value is BootstrapUiState.Ready) {
+                    startLocalEngineLocked(forceRestart = true)
+                }
             }
         }
     }
@@ -215,29 +281,31 @@ class OpenVibeEngineCoordinator(
             applyWorkspaceSelectionLocked(path)
         }
 
-    private suspend fun applyWorkspaceSelectionLocked(path: String): Result<ResolvedPhoneWorkspace> {
-        _hasAllFilesAccess.value = storageManager.hasAllFilesAccess()
-        prefsRepo.setActiveWorkspaceHostPath(path)
-        prefsRepo.setActiveChamberTargetId(RemoteChamberStore.LOCAL_CHAMBER_ID)
-        val prefs = prefsRepo.current()
-        val isPrivate = path == DirectPhoneStorageManager.GUEST_PRIVATE_PATH ||
-            path == DirectPhoneStorageManager.GUEST_PRIVATE_SENTINEL
-        val updatedRecentsJson = storageManager.recordRecentWorkspace(
-            currentJson = prefs.recentWorkspacePathsJson,
-            path = path,
-            isPrivateGuest = isPrivate,
-        )
-        prefsRepo.setRecentWorkspacePathsJson(updatedRecentsJson)
-        val resolved = storageManager.resolveWorkspaceBinding(path, guestHomeDir)
-        _activeWorkspace.value = resolved
-        _recentWorkspaces.value = ensureBaselineRecents(storageManager.parseRecentWorkspaces(updatedRecentsJson))
+    private suspend fun applyWorkspaceSelectionLocked(path: String): Result<ResolvedPhoneWorkspace> =
+        withContext(Dispatchers.IO) {
+            _hasAllFilesAccess.value = storageManager.hasAllFilesAccess()
+            prefsRepo.setActiveWorkspaceHostPath(path)
+            activeChamberTargetId = RemoteChamberStore.LOCAL_CHAMBER_ID
+            prefsRepo.setActiveChamberTargetId(RemoteChamberStore.LOCAL_CHAMBER_ID)
+            val prefs = prefsRepo.current()
+            val isPrivate = path == DirectPhoneStorageManager.GUEST_PRIVATE_PATH ||
+                path == DirectPhoneStorageManager.GUEST_PRIVATE_SENTINEL
+            val updatedRecentsJson = storageManager.recordRecentWorkspace(
+                currentJson = prefs.recentWorkspacePathsJson,
+                path = path,
+                isPrivateGuest = isPrivate,
+            )
+            prefsRepo.setRecentWorkspacePathsJson(updatedRecentsJson)
+            val resolved = storageManager.resolveWorkspaceBinding(path, guestHomeDir)
+            _activeWorkspace.value = resolved
+            _recentWorkspaces.value = ensureBaselineRecents(storageManager.parseRecentWorkspaces(updatedRecentsJson))
 
-        if (resolved.missingAllFilesPermission) {
-            _lastNotice.value = "Grant All Files Access to work directly inside $path. Using ~/projects-private for now."
+            if (resolved.missingAllFilesPermission) {
+                _lastNotice.value = "Grant All Files Access to work directly inside $path. Using ~/projects-private for now."
+            }
+            startLocalEngineLocked(forceRestart = true)
+            Result.success(resolved)
         }
-        startLocalEngineLocked(forceRestart = true)
-        return Result.success(resolved)
-    }
 
     suspend fun restartLocalEngine(): Result<OpenChamberServerState.Running> = coordinatorMutex.withLock {
         startLocalEngineLocked(forceRestart = true)
@@ -274,14 +342,14 @@ class OpenVibeEngineCoordinator(
         activeModelId: String,
         customBaseUrl: String? = null,
         allowLanCustomByok: Boolean = false,
-    ) {
+    ) = coordinatorMutex.withLock {
         prefsRepo.setApiProfile(profile)
         prefsRepo.setActiveModelId(activeModelId.trim())
         if (profile == ApiProfile.CUSTOM_OPENAI_BYOK) {
             prefsRepo.setCustomByokConfig(customBaseUrl, allowLanCustomByok)
         }
         if (serverState.value is OpenChamberServerState.Running) {
-            restartLocalEngine()
+            startLocalEngineLocked(forceRestart = true)
         }
     }
 
@@ -338,14 +406,16 @@ class OpenVibeEngineCoordinator(
         WebSessionProfiles.deleteRemoteProfile(id, originUrl)
         remoteChamberStore.deleteChamber(id)
         if (prefsRepo.current().activeChamberTargetId == id) {
+            activeChamberTargetId = RemoteChamberStore.LOCAL_CHAMBER_ID
             prefsRepo.setActiveChamberTargetId(RemoteChamberStore.LOCAL_CHAMBER_ID)
         }
     }
 
     suspend fun selectTarget(targetId: String) {
-        prefsRepo.setActiveChamberTargetId(targetId)
-        if (targetId != RemoteChamberStore.LOCAL_CHAMBER_ID) {
-            remoteChamberStore.markUsed(targetId)
+        activeChamberTargetId = targetId.ifBlank { RemoteChamberStore.LOCAL_CHAMBER_ID }
+        prefsRepo.setActiveChamberTargetId(activeChamberTargetId)
+        if (activeChamberTargetId != RemoteChamberStore.LOCAL_CHAMBER_ID) {
+            remoteChamberStore.markUsed(activeChamberTargetId)
         }
     }
 
@@ -359,6 +429,9 @@ class OpenVibeEngineCoordinator(
     private suspend fun startLocalEngineLocked(forceRestart: Boolean): Result<OpenChamberServerState.Running> {
         runCatching {
             ContextCompat.startForegroundService(context, EngineForegroundService.startServiceIntent(context))
+        }.onFailure { err ->
+            Log.w(TAG, "Unable to start EngineForegroundService", err)
+            _lastNotice.value = "Background service could not start (${err.javaClass.simpleName}). Engine may stop when leaving the app."
         }
 
         val readyResult = bootstrapController.ensureReady()
@@ -384,9 +457,9 @@ class OpenVibeEngineCoordinator(
 
         teardownProxiesLocked()
 
-        val activeId = resolvedWorkspace.guestWorkDir.replace('/', '_').trim('_').ifEmpty { "default" }
-        credentialHelper.activeProjectUuidLookup = { activeId }
-        sshAgent.activeProjectUuidLookup = { activeId }
+        val safeProjectUuid = safeProjectUuidForGuestDir(resolvedWorkspace.guestWorkDir)
+        credentialHelper.activeProjectUuidLookup = { safeProjectUuid }
+        sshAgent.activeProjectUuidLookup = { safeProjectUuid }
         credentialHelper.approvalListener = { req ->
             _pendingCredentialGrants.value = _pendingCredentialGrants.value
                 .filterNot { it.requestId == req.requestId } + req
@@ -395,51 +468,58 @@ class OpenVibeEngineCoordinator(
         val ports = LoopbackPortAllocator.allocateZone1Ports()
         val proxyToken = ProotCommandSpecificationBuilder.generate256BitBase64UrlSecret()
 
-        credentialHelper.start()
-        gitProxy.startListening(ports.gitProxyPort)
-        sshAgent.start()
-
         val rulesText = loadRuntimeRulesText()
         val workspaceHostFile = File(resolvedWorkspace.hostPath)
-        val interceptor = HostResilienceInterceptor(
-            credentialsVault = vault,
-            preferencesRepository = prefsRepo,
-            guardrailInjector = SystemPromptGuardrailInjector(rulesTextProvider = { rulesText }),
-            snapshotSealer = FrozenRequestSnapshotSealer(appFilesRoot),
-            walRecorder = PreFlushToolWalRecorder(
-                filesDir = appFilesRoot,
-                workspaceRootResolver = { workspaceHostFile },
-            ),
-            clock = clock,
-            turnContextProvider = {
-                ProxyTurnContext(
-                    projectUuid = activeId,
-                    turnUuid = "turn-${clock.elapsedRealtime()}",
-                )
-            },
-        )
-        val interceptorPort = interceptor.startListening(ports.interceptorPort, proxyToken)
-        activeInterceptor = interceptor
-
         val totalRamBytes = readTotalRamBytes()
-        val synth = GuestConfigSynthesizer { rulesText }
-        val cfg = synth.synthesizeOpenCodeV2Config(
-            interceptorPort = interceptorPort,
-            proxyToken = proxyToken,
-            activeProfile = prefs.apiProfile,
-            activeModelId = prefs.activeModelId.ifBlank { GuestConfigSynthesizer.defaultModelFor(prefs.apiProfile) },
-            enableExperimentalLsp = prefs.enableExperimentalLspHighRam,
-            totalRamBytes = totalRamBytes,
-            guestConfigDir = File(appFilesRoot, "runtime/guest_config"),
-            projectWorkspaceDir = workspaceHostFile,
-            includeWorkspaceAgentsMd = false,
-        )
+        val actualGitProxyPort: Int
+        val cfg = try {
+            credentialHelper.start()
+            actualGitProxyPort = gitProxy.startListening(ports.gitProxyPort)
+            sshAgent.start()
+
+            val interceptor = HostResilienceInterceptor(
+                credentialsVault = vault,
+                preferencesRepository = prefsRepo,
+                guardrailInjector = SystemPromptGuardrailInjector(rulesTextProvider = { rulesText }),
+                snapshotSealer = FrozenRequestSnapshotSealer(appFilesRoot),
+                walRecorder = PreFlushToolWalRecorder(
+                    filesDir = appFilesRoot,
+                    workspaceRootResolver = { workspaceHostFile },
+                ),
+                clock = clock,
+                turnContextProvider = {
+                    val activeTurn = engineRepo.snapshot.value.activeTurnUuid
+                    ProxyTurnContext(
+                        projectUuid = safeProjectUuid,
+                        turnUuid = activeTurn ?: nextMonotonicTurnUuid(),
+                    )
+                },
+            )
+            val interceptorPort = interceptor.startListening(ports.interceptorPort, proxyToken)
+            activeInterceptor = interceptor
+
+            val synth = GuestConfigSynthesizer { rulesText }
+            synth.synthesizeOpenCodeV2Config(
+                interceptorPort = interceptorPort,
+                proxyToken = proxyToken,
+                activeProfile = prefs.apiProfile,
+                activeModelId = prefs.activeModelId.ifBlank { GuestConfigSynthesizer.defaultModelFor(prefs.apiProfile) },
+                enableExperimentalLsp = prefs.enableExperimentalLspHighRam,
+                totalRamBytes = totalRamBytes,
+                guestConfigDir = File(appFilesRoot, "runtime/guest_config"),
+                projectWorkspaceDir = workspaceHostFile,
+                includeWorkspaceAgentsMd = false,
+            )
+        } catch (t: Throwable) {
+            teardownProxiesLocked()
+            return Result.failure(t)
+        }
 
         installControlBridgeHandler()
 
         val gitProxyRules = listOf(
-            GitProxyRule(gitProxyPort = ports.gitProxyPort, allowedHost = "github.com"),
-            GitProxyRule(gitProxyPort = ports.gitProxyPort, allowedHost = "gitlab.com"),
+            GitProxyRule(gitProxyPort = actualGitProxyPort, allowedHost = "github.com"),
+            GitProxyRule(gitProxyPort = actualGitProxyPort, allowedHost = "gitlab.com"),
         )
         val startConfig = OpenChamberStartConfig(
             synthesizedConfig = cfg,
@@ -449,20 +529,61 @@ class OpenVibeEngineCoordinator(
             gitProxyRules = gitProxyRules,
             totalRamBytes = totalRamBytes,
         )
-        return if (forceRestart) {
+        val startResult = if (forceRestart) {
             serverManager.restart(startConfig)
         } else {
             serverManager.startOrReuse(startConfig)
         }
+        if (startResult.isFailure) {
+            teardownProxiesLocked()
+        }
+        return startResult
     }
 
     private fun installControlBridgeHandler() {
         EngineControlBridge.commandHandler = object : EngineControlCommandHandler {
-            override fun onHaltAgent(turnUuid: String?) = Unit
-            override fun onRetryFrozenTurn(turnUuid: String?) = Unit
-            override fun onAbortFrozenTurn(turnUuid: String?) = Unit
-            override fun onApprovePermission(turnUuid: String?) = Unit
-            override fun onRejectPermission(turnUuid: String?) = Unit
+            override fun onHaltAgent(turnUuid: String?) {
+                val interceptor = activeInterceptor
+                if (interceptor != null) {
+                    if (!turnUuid.isNullOrBlank()) {
+                        interceptor.cancelInFlightUpstreamCall(turnUuid)
+                    } else {
+                        interceptor.cancelAllInFlightUpstreamCalls()
+                    }
+                }
+                scope.launch {
+                    val activeId = turnUuid ?: engineRepo.snapshot.value.activeTurnUuid
+                    if (activeId != null) {
+                        engineRepo.haltActiveTurn(
+                            requestedTurnUuid = activeId,
+                            onCancelProxyCalls = {
+                                interceptor?.cancelInFlightUpstreamCall(activeId)
+                                interceptor?.cancelAllInFlightUpstreamCalls()
+                            },
+                        )
+                    } else {
+                        Log.i(TAG, "onHaltAgent cancelled upstream proxy calls (no tracked native turnUuid in OpenChamber mode)")
+                    }
+                }
+            }
+
+            override fun onRetryFrozenTurn(turnUuid: String?) {
+                Log.i(TAG, "onRetryFrozenTurn($turnUuid) is not applicable in OpenChamber web mode")
+            }
+
+            override fun onAbortFrozenTurn(turnUuid: String?) {
+                Log.i(TAG, "onAbortFrozenTurn($turnUuid) is not applicable in OpenChamber web mode; cancelling upstream calls")
+                activeInterceptor?.cancelAllInFlightUpstreamCalls()
+            }
+
+            override fun onApprovePermission(turnUuid: String?) {
+                Log.i(TAG, "onApprovePermission($turnUuid) is handled inside OpenChamber web UI")
+            }
+
+            override fun onRejectPermission(turnUuid: String?) {
+                Log.i(TAG, "onRejectPermission($turnUuid) is handled inside OpenChamber web UI")
+            }
+
             override fun onShutdownEngineIdle() {
                 scope.launch {
                     coordinatorMutex.withLock {
@@ -520,23 +641,42 @@ class OpenVibeEngineCoordinator(
         ApiProfile.CUSTOM_OPENAI_BYOK -> EncryptedCredentialsVault.SLOT_CUSTOM_OPENAI_KEY
     }
 
+    private fun nextMonotonicTurnUuid(): String =
+        "turn-${turnSequence.incrementAndGet()}-${UUID.randomUUID().toString().take(8)}"
+
     private fun postDesktopNotification(title: String, body: String) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) {
             return
         }
-        val controller = TelemetryNotificationController(context)
-        controller.ensureChannelsCreated()
-        val notification = NotificationCompat.Builder(context, TelemetryNotificationController.CHANNEL_CRITICAL_ALERTS)
+        val now = clock.elapsedRealtime()
+        val prev = lastDesktopNotifyElapsedMs.get()
+        if (prev > 0L && (now - prev) < DESKTOP_NOTIFY_MIN_INTERVAL_MS) {
+            return
+        }
+        if (!lastDesktopNotifyElapsedMs.compareAndSet(prev, now)) {
+            return
+        }
+        val cleanTitle = sanitizeNotificationText(title, MAX_DESKTOP_NOTIFY_TITLE_CHARS).ifEmpty { "OpenVibe Agent" }
+        val cleanBody = sanitizeNotificationText(body, MAX_DESKTOP_NOTIFY_BODY_CHARS)
+        if (cleanBody.isEmpty()) return
+
+        // Reuse cached controller (channels created once lazily) and route to non-critical agent channel
+        telemetryNotifications
+        val notification = NotificationCompat.Builder(context, TelemetryNotificationController.CHANNEL_AGENT_ALERTS)
             .setSmallIcon(ai.openvibe.android.engine.R.drawable.ic_stat_openvibe_working)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentTitle(cleanTitle)
+            .setContentText(cleanBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(cleanBody))
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
             .build()
+        val notificationId = DESKTOP_NOTIFY_BASE_ID + (Math.floorMod(notifyRingIndex.getAndIncrement(), DESKTOP_NOTIFY_RING_SIZE))
         runCatching {
-            NotificationManagerCompat.from(context).notify(notifyCounter.incrementAndGet(), notification)
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
+        }.onFailure { err ->
+            Log.w(TAG, "Failed posting desktop notification", err)
         }
     }
 
@@ -552,7 +692,32 @@ class OpenVibeEngineCoordinator(
     }
 
     companion object Key : DependencyKey<OpenVibeEngineCoordinator> {
+        private const val TAG = "OpenVibeCoordinator"
+        private const val DESKTOP_NOTIFY_MIN_INTERVAL_MS = 5_000L
+        private const val DESKTOP_NOTIFY_BASE_ID = 409800
+        private const val DESKTOP_NOTIFY_RING_SIZE = 8
+        private const val MAX_DESKTOP_NOTIFY_TITLE_CHARS = 80
+        private const val MAX_DESKTOP_NOTIFY_BODY_CHARS = 240
+
+        @Volatile
+        var hasLiveInstance: Boolean = false
+            private set
+
+        internal fun safeProjectUuidForGuestDir(guestWorkDir: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(guestWorkDir.trim().toByteArray(Charsets.UTF_8))
+            val hexPrefix = digest.take(12).joinToString("") { "%02x".format(it) }
+            return "proj_$hexPrefix"
+        }
+
+        internal fun sanitizeNotificationText(raw: String, maxChars: Int): String =
+            raw.filter { it >= ' ' && it != '\u007F' }
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .take(maxChars)
+
         override val liveValue: OpenVibeEngineCoordinator by lazy {
+            hasLiveInstance = true
             OpenVibeEngineCoordinator(dependency(AppContext))
         }
     }

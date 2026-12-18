@@ -80,16 +80,28 @@ class ProotSeccompSelfTester(
             val unameArg = "$major.$minor.$patch-openvibe-$unameSuffix"
             val currentPrefs = preferencesRepository.current()
             val fingerprint = Build.FINGERPRINT ?: ""
-            val initialDisableSeccomp = currentPrefs.prootDisableSeccompCompat &&
-                currentPrefs.seccompTestedBuildFingerprint == fingerprint
+            val sameFingerprint = currentPrefs.seccompTestedBuildFingerprint == fingerprint
+            val clearStaleSeccomp = currentPrefs.prootDisableSeccompCompat &&
+                (rootfsSha256Hex.isEmpty() || !sameFingerprint)
+            if (clearStaleSeccomp) {
+                preferencesRepository.setSeccompState(
+                    disableSeccompCompat = false,
+                    buildFingerprint = fingerprint,
+                )
+            }
+            val initialDisableSeccomp = !clearStaleSeccomp &&
+                currentPrefs.prootDisableSeccompCompat &&
+                sameFingerprint
 
             // Fast-path cache hit: skip re-spawning 3 PRoot processes once this exact (Build.FINGERPRINT, rootfsSha256)
             // has already been verified on this device.
             if (rootfsSha256Hex.isNotEmpty() &&
                 currentPrefs.verifiedRootfsSha256Hex.equals(rootfsSha256Hex, ignoreCase = true) &&
-                currentPrefs.seccompTestedBuildFingerprint == fingerprint &&
+                sameFingerprint &&
                 File(rootfsDir, "opt/opencode/bin/opencode").isFile &&
-                File(rootfsDir, "usr/local/bin/node").isFile
+                File(rootfsDir, "usr/local/bin/node").isFile &&
+                File(rootfsDir, "opt/openvibe/android-shim.cjs").isFile &&
+                File(rootfsDir, "usr/local/lib/node_modules/@openchamber/web/build/bin/cli.js").isFile
             ) {
                 return@runCatching KernelSelfTestReport(
                     kernelRelease = kernelRelease,
@@ -129,15 +141,10 @@ class ProotSeccompSelfTester(
                 )
                 if (validator(first)) return first
 
-                val isSigsys = first.exitCode == 159 || first.output.contains("SIGSYS", ignoreCase = true)
+                val isSigsys = isSigsysExit(first.exitCode, first.output)
                 if (!seccompCompat && isSigsys) {
-                    seccompCompat = true
                     onStageProgress("$progressLabel (seccomp compat fallback)")
                     runCatching { Log.w("OpenVibeBootstrap", "$stageName hit SIGSYS; retrying with PROOT_NO_SECCOMP=1") }
-                    preferencesRepository.setSeccompState(
-                        disableSeccompCompat = true,
-                        buildFingerprint = fingerprint,
-                    )
                     val retryTimeoutMs = maxOf(timeoutMs, stageBTimeoutMs)
                     val retried = runInProot(
                         prootBin = prootBin,
@@ -149,7 +156,15 @@ class ProotSeccompSelfTester(
                         guestCmd = guestCmd,
                         timeoutMs = retryTimeoutMs,
                     )
-                    if (validator(retried)) return retried
+                    if (validator(retried)) {
+                        seccompCompat = true
+                        preferencesRepository.setSeccompState(
+                            disableSeccompCompat = true,
+                            buildFingerprint = fingerprint,
+                            rootfsSha256Hex = rootfsSha256Hex,
+                        )
+                        return retried
+                    }
                     throw BootstrapFailureException(
                         BootstrapFailureReason.PROOT_SELF_TEST_FAILED,
                         "$stageName failed even with PROOT_NO_SECCOMP=1: ${failureDetail(retried)}",
@@ -265,6 +280,10 @@ class ProotSeccompSelfTester(
         const val STAGE_B_TIMEOUT_MS = 20_000L
         private const val AT_HWCAP = 16L
         private const val HWCAP_CRC32 = 1L shl 7
+        private val SIGSYS_OUTPUT_REGEX = Regex("""(?:\bBad system call\b|\bSIGSYS\b|\bsignal\s+31\b)""")
+
+        fun isSigsysExit(exitCode: Int, output: String): Boolean =
+            exitCode == 159 || SIGSYS_OUTPUT_REGEX.containsMatchIn(output)
 
         fun parseKernelMajorMinorPatch(release: String): Triple<Int, Int, Int> {
             val match = Regex("""^(\d+)\.(\d+)(?:\.(\d+))?""").find(release.trim())
@@ -310,6 +329,9 @@ class ProotSeccompSelfTester(
                     return featuresLine.split(Regex("""\s+""")).contains("crc32")
                 }
             }
+            // Note: fallback assumes CRC32 is present on ARM64 v8+ when both auxv and cpuinfo are unreadable
+            // (e.g. restricted sandbox); this matches modern Android 13+ ARM64 devices and avoids false failures.
+            runCatching { Log.w("OpenVibeBootstrap", "Unable to read /proc/self/auxv or /proc/cpuinfo; assuming ARM64 CRC32 available") }
             return true
         }
     }
@@ -350,14 +372,24 @@ object DefaultProotProcessExecutor : ProotProcessExecutor {
             isDaemon = true
             start()
         }
-        val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
-        if (!finished) {
+        val finished = try {
+            process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (err: InterruptedException) {
             process.destroyForcibly()
-            readerThread.join(500)
+            runCatching { process.waitFor(300L, TimeUnit.MILLISECONDS) }
+            runCatching { readerThread.join(300L) }
+            Thread.currentThread().interrupt()
             val snapshot = synchronized(output) { output.toString() }
             return ProotCommandResult(exitCode = -1, output = snapshot, timedOut = true)
         }
-        readerThread.join(500)
+        if (!finished) {
+            process.destroyForcibly()
+            runCatching { process.waitFor(300L, TimeUnit.MILLISECONDS) }
+            runCatching { readerThread.join(500L) }
+            val snapshot = synchronized(output) { output.toString() }
+            return ProotCommandResult(exitCode = -1, output = snapshot, timedOut = true)
+        }
+        runCatching { readerThread.join(500L) }
         val snapshot = synchronized(output) { output.toString() }
         return ProotCommandResult(exitCode = process.exitValue(), output = snapshot, timedOut = false)
     }

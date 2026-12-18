@@ -154,7 +154,7 @@ dependencies {
     debugImplementation(libs.compose.ui.test.manifest)
     constraints {
         implementation(libs.androidx.fragment) {
-            because("Firebase Messaging's Play services pull in fragment 1.1.0, which Google Play flags as outdated")
+            because("Pin AndroidX Fragment to a current release across transitive dependencies")
         }
         implementation(libs.androidx.navigationevent) {
             because("1.1.x throws when a popup closes during a predictive back gesture")

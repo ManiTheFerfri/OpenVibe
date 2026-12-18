@@ -152,12 +152,18 @@ class SshAgentBridgeServer(
         buf.int // flags
 
         val record = catalogStore.findSshCredentialByWireBlob(keyBlob) ?: return byteArrayOf(SSH_AGENT_FAILURE)
-        val granted = runBlocking {
-            credentialHelperServer.acquireOrCheckSshGrant(
-                projectUuid = activeProjectUuidLookup(),
-                record = record,
-                boundHostkeySha256 = session.boundHostkeySha256,
-            )
+        val granted = try {
+            runBlocking {
+                credentialHelperServer.acquireOrCheckSshGrant(
+                    projectUuid = activeProjectUuidLookup(),
+                    record = record,
+                    boundHostkeySha256 = session.boundHostkeySha256,
+                    timeoutOverrideMs = SSH_SIGN_APPROVAL_TIMEOUT_MS,
+                )
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
         }
         if (!granted) {
             return byteArrayOf(SSH_AGENT_FAILURE)
@@ -184,7 +190,7 @@ class SshAgentBridgeServer(
     private fun handlePeer(peer: UnixAcceptedPeer) {
         try {
             if (peer.peerUid != expectedUidProvider()) return
-            peer.setSoTimeout(30_000)
+            peer.setSoTimeout(SSH_SOCKET_READ_TIMEOUT_MS)
             val session = SessionState()
             while (running.get()) {
                 val reqPayload = readPacket(peer.inputStream) ?: break
@@ -223,6 +229,8 @@ class SshAgentBridgeServer(
         const val SSH_AGENTC_EXTENSION: Byte = 27
         const val EXTENSION_SESSION_BIND = "session-bind@openssh.com"
         const val MAX_SSH_AGENT_PACKET_BYTES: Int = 256 * 1024
+        const val SSH_SOCKET_READ_TIMEOUT_MS: Int = 30_000
+        const val SSH_SIGN_APPROVAL_TIMEOUT_MS: Long = 120_000L
 
         fun readPacket(input: InputStream): ByteArray? {
             val lenBuf = ByteArray(4)

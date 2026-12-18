@@ -2,14 +2,21 @@
 package ai.openvibe.android.engine.runtime
 
 import ai.openvibe.android.core.preferences.OpenVibePreferencesRepository
+import ai.openvibe.android.core.time.MonotonicClock
+import ai.openvibe.android.core.time.SystemMonotonicClock
 import ai.openvibe.android.engine.bootstrap.BootstrapFailureReason
 import ai.openvibe.android.engine.bootstrap.GitProxyRule
+import ai.openvibe.android.engine.bootstrap.ProotSeccompSelfTester
+import ai.openvibe.android.engine.service.EngineControlBridge
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,17 +29,27 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
+import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 data class OpenChamberHealthStatus(
     val statusOk: Boolean,
     val isOpenCodeReady: Boolean,
     val openchamberVersion: String = "",
     val serverId: String = "",
+)
+
+data class OpenChamberHealthProbeResult(
+    val status: OpenChamberHealthStatus?,
+    val diagnostic: String? = null,
 )
 
 data class OpenChamberNotificationEvent(
@@ -54,6 +71,7 @@ sealed interface OpenChamberServerState {
         val openchamberVersion: String = "2.10.2",
         val serverId: String = "",
         val prootPid: Int = -1,
+        val instanceId: String = "",
     ) : OpenChamberServerState
 
     data class Failed(
@@ -109,6 +127,10 @@ fun interface OpenChamberProcessStarter {
 fun interface OpenChamberHealthProber {
     fun probeHealth(port: Int): OpenChamberHealthStatus?
     fun lastDiagnostic(): String? = null
+    fun probeHealthWithDiagnostic(port: Int): OpenChamberHealthProbeResult {
+        val status = probeHealth(port)
+        return OpenChamberHealthProbeResult(status = status, diagnostic = if (status?.statusOk == true) null else lastDiagnostic())
+    }
 }
 
 object DefaultOpenChamberProcessStarter : OpenChamberProcessStarter {
@@ -123,6 +145,7 @@ object DefaultOpenChamberProcessStarter : OpenChamberProcessStarter {
 }
 
 object LoopbackOpenChamberHealthProber : OpenChamberHealthProber {
+    private const val MAX_HEALTH_BODY_BYTES = 16_384
     private val json = Json { ignoreUnknownKeys = true }
 
     @Volatile
@@ -130,7 +153,10 @@ object LoopbackOpenChamberHealthProber : OpenChamberHealthProber {
 
     override fun lastDiagnostic(): String? = lastDiag
 
-    override fun probeHealth(port: Int): OpenChamberHealthStatus? = try {
+    override fun probeHealth(port: Int): OpenChamberHealthStatus? =
+        probeHealthWithDiagnostic(port).status
+
+    override fun probeHealthWithDiagnostic(port: Int): OpenChamberHealthProbeResult = try {
         val conn = (URL("http://127.0.0.1:$port/health").openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 2_000
@@ -141,28 +167,55 @@ object LoopbackOpenChamberHealthProber : OpenChamberHealthProber {
         try {
             val code = conn.responseCode
             if (code !in 200..299) {
-                lastDiag = "HTTP $code"
-                return null
+                val diag = "HTTP $code"
+                lastDiag = diag
+                return OpenChamberHealthProbeResult(status = null, diagnostic = diag)
             }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val body = readBoundedUtf8(conn.inputStream, MAX_HEALTH_BODY_BYTES)
+                ?: return OpenChamberHealthProbeResult(
+                    status = null,
+                    diagnostic = "Health response exceeded $MAX_HEALTH_BODY_BYTES bytes",
+                ).also { lastDiag = it.diagnostic }
             val obj = json.parseToJsonElement(body).jsonObject
             val status = obj["status"]?.jsonPrimitive?.content ?: ""
             val ready = obj["isOpenCodeReady"]?.jsonPrimitive?.booleanOrNull ?: false
             val ver = obj["openchamberVersion"]?.jsonPrimitive?.content ?: ""
             val serverId = obj["serverId"]?.jsonPrimitive?.content ?: ""
-            lastDiag = if (status.equals("ok", ignoreCase = true)) null else "status='$status'"
-            OpenChamberHealthStatus(
-                statusOk = status.equals("ok", ignoreCase = true),
-                isOpenCodeReady = ready,
-                openchamberVersion = ver,
-                serverId = serverId,
+            val statusOk = status.equals("ok", ignoreCase = true)
+            val diag = if (statusOk) null else "status='$status'"
+            lastDiag = diag
+            OpenChamberHealthProbeResult(
+                status = OpenChamberHealthStatus(
+                    statusOk = statusOk,
+                    isOpenCodeReady = ready,
+                    openchamberVersion = ver,
+                    serverId = serverId,
+                ),
+                diagnostic = diag,
             )
         } finally {
             conn.disconnect()
         }
     } catch (err: Throwable) {
-        lastDiag = "${err.javaClass.simpleName}: ${err.message?.take(100).orEmpty()}"
-        null
+        val diag = "${err.javaClass.simpleName}: ${err.message?.take(100).orEmpty()}"
+        lastDiag = diag
+        OpenChamberHealthProbeResult(status = null, diagnostic = diag)
+    }
+
+    private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int): String? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(2048)
+        var total = 0
+        input.use { stream ->
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) return null
+                out.write(buf, 0, n)
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 }
 
@@ -191,16 +244,22 @@ class OpenChamberServerManager(
     private val portAllocator: () -> Int = { OpenChamberPorts.reserveOpenChamberPort() },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val onDesktopNotification: (OpenChamberNotificationEvent) -> Unit = {},
+    private val clock: MonotonicClock = SystemMonotonicClock(),
 ) {
     private val mutex = Mutex()
     private val _state = MutableStateFlow<OpenChamberServerState>(OpenChamberServerState.Stopped)
     val state: StateFlow<OpenChamberServerState> = _state.asStateFlow()
 
     private val recentLogs = ArrayDeque<String>(MAX_LOG_LINES)
+    @Volatile
     private var activeProcess: ManagedProcess? = null
+    @Volatile
     private var readerThread: Thread? = null
+    @Volatile
     private var monitorJob: Job? = null
-    private var oomOrCrashCount = 0
+    private val oomOrCrashCount = AtomicInteger(0)
+    private val activeStartJob = AtomicReference<Job?>(null)
+    private val startGeneration = AtomicLong(0L)
 
     @Volatile
     private var explicitStopRequested = false
@@ -220,8 +279,10 @@ class OpenChamberServerManager(
                     proc.isAlive &&
                     cur.workspaceGuestDir == config.workspaceGuestDir
                 ) {
-                    val liveHealth = healthProber.probeHealth(cur.port)
-                    if (liveHealth?.statusOk == true) {
+                    val liveHealth = healthProber.probeHealthWithDiagnostic(cur.port).status
+                    if (liveHealth?.statusOk == true &&
+                        (cur.serverId.isEmpty() || liveHealth.serverId.isEmpty() || cur.serverId == liveHealth.serverId)
+                    ) {
                         return@withLock Result.success(cur.copy(opencodeReady = liveHealth.isOpenCodeReady))
                     }
                 }
@@ -231,14 +292,19 @@ class OpenChamberServerManager(
 
     suspend fun restart(config: OpenChamberStartConfig): Result<OpenChamberServerState.Running> =
         withContext(Dispatchers.IO) {
+            startGeneration.incrementAndGet()
+            activeStartJob.getAndSet(null)?.cancel()
             mutex.withLock {
                 startLocked(config)
             }
         }
 
     suspend fun stop() = withContext(Dispatchers.IO) {
+        explicitStopRequested = true
+        startGeneration.incrementAndGet()
+        activeStartJob.getAndSet(null)?.cancel()
         mutex.withLock {
-            stopLocked()
+            stopLocked(reapOrphans = true)
             _state.value = OpenChamberServerState.Stopped
             lifecycleRepository?.transitionState(EngineRuntimeState.STOPPED) {
                 it.copy(actionLine = "Engine stopped")
@@ -247,177 +313,219 @@ class OpenChamberServerManager(
     }
 
     private suspend fun startLocked(config: OpenChamberStartConfig): Result<OpenChamberServerState.Running> {
-        stopLocked()
-        synchronized(recentLogs) { recentLogs.clear() }
-        explicitStopRequested = false
-        _state.value = OpenChamberServerState.Starting(
-            stage = "Starting OpenChamber & OpenCode engine...",
-            workspaceGuestDir = config.workspaceGuestDir,
-        )
-        lifecycleRepository?.transitionState(EngineRuntimeState.SPAWNING_PROOT_DAEMON) {
-            it.copy(
-                activeProjectUuid = config.workspaceGuestDir,
-                activeProjectDisplayName = config.workspaceGuestDir.substringAfterLast('/'),
-                actionLine = "Starting OpenChamber engine...",
-            )
-        }
-
-        // Reap any leftover orphan PRoot/OpenChamber processes from an ungraceful previous kill
-        runCatching { processScanner.reapOrphanedDaemons(waitMs = 500L) }
-
-        val prefs = preferencesRepository.current()
-        var seccompCompat = prefs.prootDisableSeccompCompat
-        var lastError: Throwable? = null
-
-        for (attempt in 0..1) {
-            val port = portAllocator()
-            val guestHomeDir = File(filesDir, "runtime/guest_home")
-            if (SafeGuestFileIo.isSymbolicLink(guestHomeDir)) {
-                lastError = SecurityException("Refusing to use symlinked guest home directory: ${guestHomeDir.path}")
-                break
-            }
-            guestHomeDir.mkdirs()
-            try {
-                writeGuestHomeGitConfig(
-                    guestHomeDir = guestHomeDir,
-                    workspaceGuestDir = config.workspaceGuestDir,
-                    userName = config.userName,
-                    userEmail = config.userEmail,
-                    gitProxyRules = config.gitProxyRules,
-                )
-            } catch (err: SecurityException) {
-                lastError = err
-                break
-            }
-
-            val spec = specBuilder.buildLaunchSpec(
-                port = port,
-                synthesizedConfig = config.synthesizedConfig,
+        val myGen = startGeneration.incrementAndGet()
+        val myJob = currentCoroutineContext()[Job]
+        activeStartJob.set(myJob)
+        try {
+            stopLocked(reapOrphans = false)
+            synchronized(recentLogs) { recentLogs.clear() }
+            explicitStopRequested = false
+            _state.value = OpenChamberServerState.Starting(
+                stage = "Starting OpenChamber & OpenCode engine...",
                 workspaceGuestDir = config.workspaceGuestDir,
-                workspaceHostDir = config.workspaceHostDir,
-                extraBindMounts = config.extraBindMounts,
-                totalRamBytes = config.totalRamBytes,
-                oomKillCount = oomOrCrashCount,
-                disableSeccompCompat = seccompCompat,
             )
-
-            val process = try {
-                processStarter.start(spec)
-            } catch (err: Throwable) {
-                lastError = err
-                break
-            }
-            activeProcess = process
-            readerThread = process.readOutputLines { line ->
-                synchronized(recentLogs) {
-                    if (recentLogs.size >= MAX_LOG_LINES) recentLogs.removeFirst()
-                    recentLogs.addLast(line)
-                }
-                parseDesktopNotify(line)?.let { ev ->
-                    onDesktopNotification(ev)
-                }
+            lifecycleRepository?.transitionState(EngineRuntimeState.SPAWNING_PROOT_DAEMON) {
+                it.copy(
+                    activeProjectUuid = config.workspaceGuestDir,
+                    activeProjectDisplayName = config.workspaceGuestDir.substringAfterLast('/'),
+                    actionLine = "Starting OpenChamber engine...",
+                )
             }
 
-            // Poll /health every 180ms for snappy UI open
-            val deadlineMs = System.currentTimeMillis() + STARTUP_HEALTH_TIMEOUT_MS
-            var hitSigsys = false
-            var healthyStatus: OpenChamberHealthStatus? = null
+            // Reap any leftover orphan PRoot/OpenChamber processes from an ungraceful previous kill (single scan)
+            runCatching { processScanner.reapOrphanedDaemons(waitMs = 500L) }
 
-            while (System.currentTimeMillis() < deadlineMs) {
-                if (!process.isAlive) {
-                    val ec = process.exitCodeOrNull
-                    val logs = logsSnapshot(40).joinToString("\n")
-                    hitSigsys = ec == 159 || logs.contains("SIGSYS", ignoreCase = true)
-                    if (!hitSigsys) {
-                        lastError = IllegalStateException(
-                            "OpenChamber exited early (code=$ec): ${logs.takeLast(320)}",
+            val prefs = preferencesRepository.current()
+            var seccompCompat = prefs.prootDisableSeccompCompat
+            var lastError: Throwable? = null
+            var lastProbeDiag: String? = null
+
+            for (attempt in 0..1) {
+                currentCoroutineContext().ensureActive()
+                if (startGeneration.get() != myGen) {
+                    throw CancellationException("OpenChamber start superseded")
+                }
+
+                val port = portAllocator()
+                val guestHomeDir = File(filesDir, "runtime/guest_home")
+                if (SafeGuestFileIo.isSymbolicLink(guestHomeDir)) {
+                    lastError = SecurityException("Refusing to use symlinked guest home directory: ${guestHomeDir.path}")
+                    break
+                }
+                guestHomeDir.mkdirs()
+                try {
+                    writeGuestHomeGitConfig(
+                        guestHomeDir = guestHomeDir,
+                        workspaceGuestDir = config.workspaceGuestDir,
+                        userName = config.userName,
+                        userEmail = config.userEmail,
+                        gitProxyRules = config.gitProxyRules,
+                    )
+                } catch (err: SecurityException) {
+                    lastError = err
+                    break
+                }
+
+                val spec = specBuilder.buildLaunchSpec(
+                    port = port,
+                    synthesizedConfig = config.synthesizedConfig,
+                    workspaceGuestDir = config.workspaceGuestDir,
+                    workspaceHostDir = config.workspaceHostDir,
+                    extraBindMounts = config.extraBindMounts,
+                    totalRamBytes = config.totalRamBytes,
+                    oomKillCount = oomOrCrashCount.get(),
+                    disableSeccompCompat = seccompCompat,
+                )
+
+                val process = try {
+                    processStarter.start(spec)
+                } catch (err: Throwable) {
+                    lastError = err
+                    break
+                }
+                activeProcess = process
+                readerThread = process.readOutputLines { line ->
+                    synchronized(recentLogs) {
+                        if (recentLogs.size >= MAX_LOG_LINES) recentLogs.removeFirst()
+                        recentLogs.addLast(line)
+                    }
+                    parseDesktopNotify(line)?.let { ev ->
+                        onDesktopNotification(ev)
+                    }
+                }
+
+                // Poll /health with monotonic clock and adaptive backoff (120ms -> 250ms -> 500ms)
+                val startElapsedMs = clock.elapsedRealtime()
+                val deadlineElapsedMs = startElapsedMs + STARTUP_HEALTH_TIMEOUT_MS
+                var hitSigsys = false
+                var healthyStatus: OpenChamberHealthStatus? = null
+
+                while (clock.elapsedRealtime() < deadlineElapsedMs) {
+                    currentCoroutineContext().ensureActive()
+                    if (startGeneration.get() != myGen) {
+                        stopLocked(reapOrphans = true)
+                        throw CancellationException("OpenChamber start superseded")
+                    }
+                    if (!process.isAlive) {
+                        val ec = process.exitCodeOrNull
+                        val logs = logsSnapshot(40).joinToString("\n")
+                        hitSigsys = ProotSeccompSelfTester.isSigsysExit(ec ?: -1, logs)
+                        if (!hitSigsys) {
+                            lastError = IllegalStateException(
+                                "OpenChamber exited early (code=$ec): ${logs.takeLast(320)}",
+                            )
+                        }
+                        break
+                    }
+                    val probeResult = healthProber.probeHealthWithDiagnostic(port)
+                    val probed = probeResult.status
+                    if (probeResult.diagnostic != null) {
+                        lastProbeDiag = probeResult.diagnostic
+                    }
+                    if (probed != null && probed.statusOk) {
+                        healthyStatus = probed
+                        break
+                    }
+                    val elapsedMs = clock.elapsedRealtime() - startElapsedMs
+                    val pollDelayMs = when {
+                        elapsedMs < 3_000L -> HEALTH_POLL_FAST_MS
+                        elapsedMs < 15_000L -> HEALTH_POLL_MID_MS
+                        else -> HEALTH_POLL_SLOW_MS
+                    }
+                    delay(pollDelayMs)
+                }
+
+                if (healthyStatus != null) {
+                    if (seccompCompat && !prefs.prootDisableSeccompCompat) {
+                        preferencesRepository.setSeccompState(
+                            disableSeccompCompat = true,
+                            buildFingerprint = android.os.Build.FINGERPRINT ?: "",
+                            rootfsSha256Hex = prefs.verifiedRootfsSha256Hex,
                         )
                     }
-                    break
+                    val running = OpenChamberServerState.Running(
+                        baseUrl = spec.baseUrl,
+                        port = spec.port,
+                        uiPassword = spec.uiPassword,
+                        workspaceGuestDir = spec.guestWorkDir,
+                        workspaceHostDir = spec.hostWorkDir,
+                        opencodeReady = healthyStatus.isOpenCodeReady,
+                        openchamberVersion = healthyStatus.openchamberVersion.ifEmpty { "2.10.2" },
+                        serverId = healthyStatus.serverId,
+                        prootPid = process.pidCompat,
+                        instanceId = UUID.randomUUID().toString(),
+                    )
+                    _state.value = running
+                    lifecycleRepository?.transitionState(EngineRuntimeState.READY_IDLE) {
+                        it.copy(
+                            activeProjectUuid = spec.guestWorkDir,
+                            activeProjectDisplayName = spec.guestWorkDir.substringAfterLast('/').ifEmpty { "OpenVibe" },
+                            bootstrapFailureReason = null,
+                            actionLine = if (running.opencodeReady) {
+                                "OpenChamber ready on 127.0.0.1:${spec.port}"
+                            } else {
+                                "OpenChamber UI live • Warming OpenCode..."
+                            },
+                        )
+                    }
+                    launchBackgroundMonitor(process, spec, config, healthyStatus.serverId)
+                    return Result.success(running)
                 }
-                val probed = healthProber.probeHealth(port)
-                if (probed != null && probed.statusOk) {
-                    healthyStatus = probed
-                    break
-                }
-                delay(HEALTH_POLL_INTERVAL_MS)
-            }
 
-            if (healthyStatus != null) {
-                val running = OpenChamberServerState.Running(
-                    baseUrl = spec.baseUrl,
-                    port = spec.port,
-                    uiPassword = spec.uiPassword,
-                    workspaceGuestDir = spec.guestWorkDir,
-                    workspaceHostDir = spec.hostWorkDir,
-                    opencodeReady = healthyStatus.isOpenCodeReady,
-                    openchamberVersion = healthyStatus.openchamberVersion.ifEmpty { "2.10.2" },
-                    serverId = healthyStatus.serverId,
-                    prootPid = process.pidCompat,
-                )
-                _state.value = running
-                lifecycleRepository?.transitionState(EngineRuntimeState.READY_IDLE) {
-                    it.copy(
-                        activeProjectUuid = spec.guestWorkDir,
-                        activeProjectDisplayName = spec.guestWorkDir.substringAfterLast('/').ifEmpty { "OpenVibe" },
-                        bootstrapFailureReason = null,
-                        actionLine = if (running.opencodeReady) {
-                            "OpenChamber ready on 127.0.0.1:${spec.port}"
-                        } else {
-                            "OpenChamber UI live • Warming OpenCode..."
-                        },
+                stopLocked(reapOrphans = true)
+                if (hitSigsys && !seccompCompat && attempt == 0) {
+                    seccompCompat = true
+                    runCatching { Log.w("OpenChamberServer", "Runtime hit SIGSYS; retrying with PROOT_NO_SECCOMP=1") }
+                    continue
+                }
+                if (lastError == null) {
+                    val tail = logsSnapshot(25).joinToString(" | ").takeLast(360)
+                    val probeNote = lastProbeDiag?.let { " (last probe: $it)" }.orEmpty()
+                    lastError = IllegalStateException(
+                        "Timed out waiting for OpenChamber /health on 127.0.0.1:$port$probeNote. Logs: $tail",
                     )
                 }
-                launchBackgroundMonitor(process, spec, config)
-                return Result.success(running)
+                break
             }
 
-            stopLocked()
-            if (hitSigsys && !seccompCompat && attempt == 0) {
-                seccompCompat = true
-                preferencesRepository.setSeccompState(
-                    disableSeccompCompat = true,
-                    buildFingerprint = android.os.Build.FINGERPRINT ?: "",
-                    rootfsSha256Hex = prefs.verifiedRootfsSha256Hex,
-                )
-                runCatching { Log.w("OpenChamberServer", "Runtime hit SIGSYS; retrying with PROOT_NO_SECCOMP=1") }
-                continue
-            }
-            if (lastError == null) {
-                val tail = logsSnapshot(25).joinToString(" | ").takeLast(360)
-                val probeNote = healthProber.lastDiagnostic()?.let { " (last probe: $it)" }.orEmpty()
-                lastError = IllegalStateException(
-                    "Timed out waiting for OpenChamber /health on 127.0.0.1:$port$probeNote. Logs: $tail",
+            val errMsg = lastError?.message ?: "Failed to start OpenChamber engine"
+            _state.value = OpenChamberServerState.Failed(message = errMsg, allowRetry = true)
+            lifecycleRepository?.transitionState(EngineRuntimeState.BOOTSTRAP_FAILED) {
+                it.copy(
+                    bootstrapFailureReason = BootstrapFailureReason.PROOT_SELF_TEST_FAILED,
+                    actionLine = "OpenChamber failed to start: $errMsg",
                 )
             }
-            break
+            return Result.failure(lastError ?: IllegalStateException(errMsg))
+        } catch (cancel: CancellationException) {
+            stopLocked(reapOrphans = true)
+            throw cancel
+        } finally {
+            activeStartJob.compareAndSet(myJob, null)
         }
-
-        val errMsg = lastError?.message ?: "Failed to start OpenChamber engine"
-        _state.value = OpenChamberServerState.Failed(message = errMsg, allowRetry = true)
-        lifecycleRepository?.transitionState(EngineRuntimeState.BOOTSTRAP_FAILED) {
-            it.copy(
-                bootstrapFailureReason = BootstrapFailureReason.PROOT_SELF_TEST_FAILED,
-                actionLine = "OpenChamber failed to start: $errMsg",
-            )
-        }
-        return Result.failure(lastError ?: IllegalStateException(errMsg))
     }
 
     private fun launchBackgroundMonitor(
         watchedProcess: ManagedProcess,
         spec: OpenChamberLaunchSpec,
         config: OpenChamberStartConfig,
+        initialServerId: String,
     ) {
         monitorJob?.cancel()
         monitorJob = scope.launch {
             var lastOpenCodeReady = (_state.value as? OpenChamberServerState.Running)?.opencodeReady == true
+            var consecutiveHealthFailures = 0
             while (isActive && activeProcess === watchedProcess) {
-                delay(if (lastOpenCodeReady) BACKGROUND_HEALTH_INTERVAL_MS else 350L)
+                val intervalMs = when {
+                    !EngineControlBridge.isAppInForeground -> BACKGROUND_HEALTH_PAUSED_INTERVAL_MS
+                    lastOpenCodeReady -> BACKGROUND_HEALTH_INTERVAL_MS
+                    else -> 350L
+                }
+                delay(intervalMs)
                 if (!watchedProcess.isAlive) {
                     if (!explicitStopRequested && activeProcess === watchedProcess) {
                         val exitCode = watchedProcess.exitCodeOrNull
-                        oomOrCrashCount = (oomOrCrashCount + 1).coerceAtMost(4)
+                        oomOrCrashCount.updateAndGet { (it + 1).coerceAtMost(4) }
                         val curState = _state.value
                         if (curState is OpenChamberServerState.Running) {
                             _state.value = OpenChamberServerState.Failed(
@@ -434,8 +542,47 @@ class OpenChamberServerManager(
                     }
                     break
                 }
-                val health = healthProber.probeHealth(spec.port)
-                if (health != null && health.isOpenCodeReady != lastOpenCodeReady) {
+                if (!EngineControlBridge.isAppInForeground && lastOpenCodeReady) {
+                    continue
+                }
+                val probeResult = healthProber.probeHealthWithDiagnostic(spec.port)
+                val health = probeResult.status
+                if (health == null || !health.statusOk) {
+                    consecutiveHealthFailures++
+                    if (consecutiveHealthFailures >= MAX_CONSECUTIVE_HEALTH_FAILURES && !explicitStopRequested) {
+                        val diag = probeResult.diagnostic ?: "unresponsive /health"
+                        oomOrCrashCount.updateAndGet { (it + 1).coerceAtMost(4) }
+                        _state.value = OpenChamberServerState.Failed(
+                            message = "Local OpenChamber engine appears unresponsive ($diag). Tap Restart to recover.",
+                            allowRetry = true,
+                        )
+                        lifecycleRepository?.transitionState(EngineRuntimeState.CRASHED_RECOVERING) {
+                            it.copy(
+                                actionLine = "Local engine unresponsive ($diag)",
+                                crashRecoveryAttempts = it.crashRecoveryAttempts + 1,
+                            )
+                        }
+                        break
+                    }
+                    continue
+                }
+                if (initialServerId.isNotEmpty() && health.serverId.isNotEmpty() && health.serverId != initialServerId) {
+                    if (!explicitStopRequested) {
+                        _state.value = OpenChamberServerState.Failed(
+                            message = "Local OpenChamber server identity changed unexpectedly. Tap Restart to recover.",
+                            allowRetry = true,
+                        )
+                        lifecycleRepository?.transitionState(EngineRuntimeState.CRASHED_RECOVERING) {
+                            it.copy(
+                                actionLine = "Local engine serverId mismatch",
+                                crashRecoveryAttempts = it.crashRecoveryAttempts + 1,
+                            )
+                        }
+                    }
+                    break
+                }
+                consecutiveHealthFailures = 0
+                if (health.isOpenCodeReady != lastOpenCodeReady) {
                     lastOpenCodeReady = health.isOpenCodeReady
                     val cur = _state.value
                     if (cur is OpenChamberServerState.Running && cur.port == spec.port) {
@@ -456,14 +603,17 @@ class OpenChamberServerManager(
         }
     }
 
-    private fun stopLocked() {
+    private fun stopLocked(reapOrphans: Boolean = true) {
         explicitStopRequested = true
         monitorJob?.cancel()
         monitorJob = null
-        activeProcess?.let { proc ->
-            proc.destroyTree(processScanner)
-        }
+        val proc = activeProcess
         activeProcess = null
+        if (proc != null) {
+            proc.destroyTree(if (reapOrphans) processScanner else null)
+        } else if (reapOrphans) {
+            runCatching { processScanner.reapOrphanedDaemons(waitMs = 300L) }
+        }
         runCatching { readerThread?.join(300L) }
         readerThread = null
     }
@@ -545,8 +695,12 @@ class OpenChamberServerManager(
 
     companion object {
         private const val STARTUP_HEALTH_TIMEOUT_MS = 90_000L
-        private const val HEALTH_POLL_INTERVAL_MS = 180L
+        private const val HEALTH_POLL_FAST_MS = 120L
+        private const val HEALTH_POLL_MID_MS = 250L
+        private const val HEALTH_POLL_SLOW_MS = 500L
         private const val BACKGROUND_HEALTH_INTERVAL_MS = 2_500L
+        private const val BACKGROUND_HEALTH_PAUSED_INTERVAL_MS = 5_000L
+        private const val MAX_CONSECUTIVE_HEALTH_FAILURES = 6
         private const val MAX_LOG_LINES = 300
         private const val DESKTOP_NOTIFY_MARKER = "[OpenChamberDesktopNotify]"
 

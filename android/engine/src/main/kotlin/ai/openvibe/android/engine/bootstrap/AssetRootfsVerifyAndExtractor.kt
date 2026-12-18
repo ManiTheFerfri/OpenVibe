@@ -14,6 +14,7 @@ import android.os.StatFs
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.util.Log
 import com.github.luben.zstd.ZstdInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -139,10 +140,11 @@ class AssetRootfsVerifyAndExtractor(
             StandardOpenOption.WRITE,
         ).use { channel ->
             channel.lock().use {
-                // Step 1.3.1: Purge any orphan staging dir
+                // Step 1.3.1: Purge any orphan staging dir and leftover backup dirs from interrupted swaps
                 if (stagingDir.exists()) {
                     stagingDir.deleteRecursively()
                 }
+                sweepLeftoverOldTmpDirs()
 
                 // Step 1.3.2: StatFs headroom gate before any staging write
                 val requiredBytes = (source.meta.uncompressedBytes * OVERHEAD_MULTIPLIER).toLong() + MIN_HEADROOM_BYTES
@@ -174,6 +176,7 @@ class AssetRootfsVerifyAndExtractor(
                         TarArchiveInputStream(zstdIn).use { tarIn ->
                             val canonicalStagingRoot = stagingDir.canonicalFile
                             val stagingPrefix = canonicalStagingRoot.path + File.separator
+                            val copyBuf = ByteArray(BUFFER_SIZE_BYTES)
 
                             while (true) {
                                 val entry = tarIn.nextEntry ?: break
@@ -212,8 +215,14 @@ class AssetRootfsVerifyAndExtractor(
                                 when {
                                     entry.isSymbolicLink -> {
                                         val linkTarget = validateSymlinkTarget(relTokens, entry.linkName)
-                                        if (target.exists() || isSymlink(target)) {
-                                            target.deleteRecursively()
+                                        if (isSymlink(target)) {
+                                            java.nio.file.Files.deleteIfExists(target.toPath())
+                                        } else if (target.exists()) {
+                                            if (target.isDirectory) {
+                                                target.deleteRecursively()
+                                            } else {
+                                                java.nio.file.Files.deleteIfExists(target.toPath())
+                                            }
                                         }
                                         Os.symlink(linkTarget, target.absolutePath)
                                         createdSymlinksInStaging.add(relPath)
@@ -276,9 +285,8 @@ class AssetRootfsVerifyAndExtractor(
 
                                     else -> {
                                         if (target.exists() || isSymlink(target)) {
-                                            target.delete()
+                                            java.nio.file.Files.deleteIfExists(target.toPath())
                                         }
-                                        val copyBuf = ByteArray(BUFFER_SIZE_BYTES)
                                         FileOutputStream(target).use { out ->
                                             while (true) {
                                                 val read = tarIn.read(copyBuf)
@@ -360,6 +368,7 @@ class AssetRootfsVerifyAndExtractor(
                     installedAtEpochMs = clock.currentTimeMillis(),
                     link2symlinkRequired = link2symlinkRequired,
                     extractedEntries = extractedEntries,
+                    openchamberBundledVersion = source.meta.openchamberBundledVersion,
                 )
 
                 // Step 1.3.6: ENOTEMPTY-safe atomic directory swap
@@ -531,7 +540,11 @@ class AssetRootfsVerifyAndExtractor(
             java.nio.file.Files.walk(rootDir.toPath()).use { stream ->
                 stream.forEach { entry ->
                     if (!java.nio.file.Files.isSymbolicLink(entry)) return@forEach
-                    val rawTarget = runCatching { java.nio.file.Files.readSymbolicLink(entry).toString() }.getOrNull() ?: return@forEach
+                    val rawTarget = runCatching {
+                        java.nio.file.Files.readSymbolicLink(entry).toString()
+                    }.onFailure { err ->
+                        runCatching { Log.w(TAG, "Failed reading symlink ${entry.toAbsolutePath()}", err) }
+                    }.getOrNull() ?: return@forEach
                     val normalizedTarget = when {
                         rawTarget.startsWith(stagingPrefix) -> {
                             val relInsideRoot = rawTarget.removePrefix(stagingPrefix)
@@ -552,8 +565,27 @@ class AssetRootfsVerifyAndExtractor(
                         runCatching {
                             java.nio.file.Files.deleteIfExists(entry)
                             Os.symlink(normalizedTarget, entry.toAbsolutePath().toString())
+                        }.onFailure { err ->
+                            runCatching { Log.w(TAG, "Failed rewriting symlink ${entry.toAbsolutePath()} -> $normalizedTarget", err) }
                         }
                     }
+                }
+            }
+        }.onFailure { err ->
+            runCatching { Log.w(TAG, "Failed walking rootfs for symlink normalization: ${rootDir.path}", err) }
+        }
+    }
+
+    private fun sweepLeftoverOldTmpDirs() {
+        val children = filesDir.listFiles() ?: return
+        for (child in children) {
+            if (child.name.startsWith("rootfs_old_tmp_") && child.isDirectory) {
+                runCatching {
+                    if (!child.deleteRecursively()) {
+                        Log.w(TAG, "Failed to sweep leftover backup directory: ${child.path}")
+                    }
+                }.onFailure { err ->
+                    runCatching { Log.w(TAG, "Error sweeping leftover backup directory: ${child.path}", err) }
                 }
             }
         }
@@ -565,15 +597,25 @@ class AssetRootfsVerifyAndExtractor(
             json.decodeFromString(InstalledRootfsManifest.serializer(), manifestFile.readText())
         }.getOrNull() ?: return null
         if (manifest.rootfsSchemaVersion != meta.rootfsSchemaVersion) return null
+        if (manifest.abi != meta.abi) return null
         if (!manifest.compressedSha256Hex.equals(meta.compressedSha256Hex, ignoreCase = true)) return null
+        if (meta.openchamberBundledVersion.isNotEmpty() &&
+            manifest.openchamberBundledVersion.isNotEmpty() &&
+            manifest.openchamberBundledVersion != meta.openchamberBundledVersion
+        ) {
+            return null
+        }
         val opencodeBin = File(rootfsDir, "opt/opencode/bin/opencode")
         val nodeBin = File(rootfsDir, "usr/local/bin/node")
-        val bridgeScript = File(rootfsDir, "opt/opencode/bin/openvibe-opencode-bridge.mjs")
-        if (!opencodeBin.isFile || !nodeBin.isFile || !bridgeScript.isFile) return null
+        if (!opencodeBin.isFile || !nodeBin.isFile) return null
+        if (!opencodeBin.canExecute() || !nodeBin.canExecute()) return null
         if (meta.rootfsSchemaVersion >= 2) {
             val openchamberCli = File(rootfsDir, "usr/local/lib/node_modules/@openchamber/web/build/bin/cli.js")
             val androidShim = File(rootfsDir, "opt/openvibe/android-shim.cjs")
             if (!openchamberCli.isFile || !androidShim.isFile) return null
+        } else {
+            val bridgeScript = File(rootfsDir, "opt/opencode/bin/openvibe-opencode-bridge.mjs")
+            if (!bridgeScript.isFile) return null
         }
         return manifest
     }
@@ -584,7 +626,10 @@ class AssetRootfsVerifyAndExtractor(
         val assetPath = "runtime/rootfs-$abi.tar.zst"
         val totalBytes = runCatching {
             context.assets.openFd(assetPath).use { it.length }
-        }.getOrElse { meta.uncompressedBytes }
+        }.getOrElse {
+            // Compressed size unknown if AssetManager compressed the entry; report 0 so UI does not skew progress.
+            0L
+        }
         return RootfsArchiveSource(
             meta = meta,
             totalCompressedBytes = totalBytes,
@@ -712,13 +757,16 @@ class AssetRootfsVerifyAndExtractor(
     }
 
     companion object {
+        private const val TAG = "AssetRootfsExtractor"
         const val MANIFEST_FILENAME = ".openvibe_rootfs_manifest"
         const val OVERHEAD_MULTIPLIER = 1.35
         const val MIN_HEADROOM_BYTES = 524_288_000L
         private const val BUFFER_SIZE_BYTES = 65_536
         private const val PROGRESS_INTERVAL_MS = 100L
         private val FORBIDDEN_ABS_SYMLINK_PREFIXES = listOf(
-            "/data", "/sdcard", "/storage", "/proc", "/apex", "/mnt", "/vendor", "/system", "/odm", "/product",
+            "/data", "/sdcard", "/storage", "/proc", "/apex", "/mnt", "/vendor", "/system",
+            "/system_ext", "/odm", "/product", "/debug_ramdisk", "/linkerconfig", "/metadata",
+            "/oem", "/acct", "/config", "/cache",
         )
     }
 }

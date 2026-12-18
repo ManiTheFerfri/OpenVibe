@@ -5,6 +5,7 @@ import ai.openvibe.android.engine.runtime.EngineLifecycleRepository
 import ai.openvibe.android.engine.runtime.EngineLifecycleSnapshot
 import ai.openvibe.android.engine.runtime.EngineRuntimeState
 import android.app.ForegroundServiceStartNotAllowedException
+import android.app.InvalidForegroundServiceTypeException
 import android.app.Notification
 import android.app.Service
 import android.content.Context
@@ -15,6 +16,8 @@ import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,14 +43,19 @@ class EngineForegroundService : Service() {
     private val binder = LocalBinder()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private val lockGuard = Any()
     private var telemetryController: TelemetryNotificationController? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var wifiLockAcquiredElapsedMs: Long = 0L
     private var heartbeatJob: Job? = null
     private var observeJob: Job? = null
 
-    @Volatile
-    var isAppInForeground: Boolean = true
+    var isAppInForeground: Boolean
+        get() = EngineControlBridge.isAppInForeground
+        set(value) {
+            EngineControlBridge.isAppInForeground = value
+        }
 
     override fun onCreate() {
         super.onCreate()
@@ -70,7 +78,12 @@ class EngineForegroundService : Service() {
 
         if (intent?.action == EngineControlBridge.ACTION_RUN_POST_UPDATE_MIGRATION) {
             serviceScope.launch(Dispatchers.IO) {
-                runCatching { EngineControlBridge.postUpdateMigrationHandler?.invoke() }
+                try {
+                    EngineControlBridge.postUpdateMigrationHandler?.invoke()
+                } catch (err: Throwable) {
+                    Log.e(TAG, "Post-update migration handler failed", err)
+                    controller.postMigrationFailedNotification(err.message ?: err.javaClass.simpleName)
+                }
             }
         }
 
@@ -109,10 +122,25 @@ class EngineForegroundService : Service() {
             startForeground(TelemetryNotificationController.TELEMETRY_NOTIFICATION_ID, notification)
         }
         true
-    } catch (_: ForegroundServiceStartNotAllowedException) {
+    } catch (err: ForegroundServiceStartNotAllowedException) {
+        Log.w(TAG, "Foreground service start blocked by OS", err)
         controller.postFgsStartBlockedNotification()
         stopSelf()
         false
+    } catch (err: SecurityException) {
+        Log.e(TAG, "Foreground service start denied by SecurityException", err)
+        controller.postFgsStartBlockedNotification()
+        stopSelf()
+        false
+    } catch (err: RuntimeException) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && err is InvalidForegroundServiceTypeException) {
+            Log.e(TAG, "Foreground service start rejected due to invalid type", err)
+            controller.postFgsStartBlockedNotification()
+            stopSelf()
+            false
+        } else {
+            throw err
+        }
     }
 
     private fun startLifecycleObservation(controller: TelemetryNotificationController) {
@@ -138,10 +166,11 @@ class EngineForegroundService : Service() {
                 val snap = repo.snapshot.value
                 if (snap.runtimeState.holdsWakeLock || snap.isFlushingPostTurnSafSync) {
                     acquireOrRenewLocks()
-                } else if (repo.shouldAutoStopBackgroundIdleService(isAppInForeground)) {
+                } else if (repo.shouldAutoStopBackgroundIdleService(EngineControlBridge.isAppInForeground)) {
+                    releaseLocksQuietly()
                     repo.transitionState(EngineRuntimeState.SHUTTING_DOWN)
                     repo.transitionState(EngineRuntimeState.STOPPED)
-                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    ServiceCompat.stopForeground(this@EngineForegroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf()
                     break
                 }
@@ -150,41 +179,57 @@ class EngineForegroundService : Service() {
     }
 
     private fun acquireOrRenewLocks() {
-        val pm = getSystemService(PowerManager::class.java)
-        if (pm != null) {
-            val wl = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKELOCK_TAG).apply {
-                setReferenceCounted(false)
-                wakeLock = this
+        synchronized(lockGuard) {
+            val pm = getSystemService(PowerManager::class.java)
+            if (pm != null) {
+                val wl = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKELOCK_TAG).apply {
+                    setReferenceCounted(false)
+                    wakeLock = this
+                }
+                wl.acquire(EngineLifecycleRepository.WAKELOCK_LEASE_CEILING_MS)
             }
-            wl.acquire(EngineLifecycleRepository.WAKELOCK_LEASE_CEILING_MS)
-        }
-        val wm = applicationContext.getSystemService(WifiManager::class.java)
-        if (wm != null) {
-            @Suppress("DEPRECATION")
-            val wfl = wifiLock ?: wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, WIFILOCK_TAG).apply {
-                setReferenceCounted(false)
-                wifiLock = this
-            }
-            if (!wfl.isHeld) {
-                runCatching { wfl.acquire() }
+            val wm = applicationContext.getSystemService(WifiManager::class.java)
+            if (wm != null) {
+                @Suppress("DEPRECATION")
+                val wfl = wifiLock ?: wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, WIFILOCK_TAG).apply {
+                    setReferenceCounted(false)
+                    wifiLock = this
+                }
+                val now = SystemClock.elapsedRealtime()
+                if (wfl.isHeld && wifiLockAcquiredElapsedMs > 0L &&
+                    (now - wifiLockAcquiredElapsedMs) >= EngineLifecycleRepository.WAKELOCK_LEASE_CEILING_MS
+                ) {
+                    runCatching { wfl.release() }
+                    wifiLockAcquiredElapsedMs = 0L
+                }
+                if (!wfl.isHeld) {
+                    runCatching {
+                        wfl.acquire()
+                        wifiLockAcquiredElapsedMs = now
+                    }
+                }
             }
         }
     }
 
     private fun releaseLocksQuietly() {
-        wakeLock?.let { wl ->
-            if (wl.isHeld) {
-                runCatching { wl.release() }
+        synchronized(lockGuard) {
+            wakeLock?.let { wl ->
+                if (wl.isHeld) {
+                    runCatching { wl.release() }
+                }
             }
-        }
-        wifiLock?.let { wfl ->
-            if (wfl.isHeld) {
-                runCatching { wfl.release() }
+            wifiLock?.let { wfl ->
+                if (wfl.isHeld) {
+                    runCatching { wfl.release() }
+                }
             }
+            wifiLockAcquiredElapsedMs = 0L
         }
     }
 
     companion object {
+        private const val TAG = "EngineForegroundService"
         private const val WAKELOCK_TAG = "OpenVibe::AgentTurnWakeLock"
         private const val WIFILOCK_TAG = "OpenVibe::AgentTurnWifiLock"
 
