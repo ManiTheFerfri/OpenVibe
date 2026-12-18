@@ -107,3 +107,9 @@ cd android
 - **Release (`.github/workflows/release.yml`):** Configure these repository secrets to publish signed APKs and ECDSA P-256 update manifests:
   - `OPENVIBE_KEYSTORE_BASE64`, `OPENVIBE_KEYSTORE_PASSWORD`, `OPENVIBE_KEY_ALIAS`, `OPENVIBE_KEY_PASSWORD`
   - `OPENVIBE_RELEASE_ECDSA_P256_PRIVKEY`
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE). Third-party bundled components retain their respective licenses.
