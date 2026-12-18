@@ -173,7 +173,6 @@ class ProotCommandSpecificationBuilder(
             add("OPENCODE_PASSWORD=$opencodePassword")
             add("OPENCODE_CONFIG_DIR=/run/openvibe-config")
             add("OPENCODE_CONFIG=/run/openvibe-config/opencode.json")
-            add("OPENCODE_CONFIG_CONTENT=${synthesizedConfig.opencodeJson}")
             add("OPENCODE_DB=/root/.local/share/opencode/opencode.db")
             add("OPENCODE_DISABLE_CHANNEL_DB=1")
             add("OPENCODE_DISABLE_PROJECT_CONFIG=1")

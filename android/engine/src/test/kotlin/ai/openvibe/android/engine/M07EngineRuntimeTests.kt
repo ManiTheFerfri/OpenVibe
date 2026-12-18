@@ -165,6 +165,11 @@ class M07EngineRuntimeTests {
         assertTrue(spec.args.contains("GIGACAGE_ENABLED=0"))
         assertTrue(spec.args.contains("BUN_JSC_forceRAMSize=${768L * 1024 * 1024}"))
         assertTrue(spec.args.contains("OPENCODE_CONFIG_DIR=/run/openvibe-config"))
+        assertTrue(spec.args.contains("OPENCODE_CONFIG=/run/openvibe-config/opencode.json"))
+        assertFalse(
+            "OPENCODE_CONFIG_CONTENT must not be exposed in PRoot argv",
+            spec.args.any { it.startsWith("OPENCODE_CONFIG_CONTENT=") },
+        )
         assertTrue(spec.args.contains("OPENCODE_DISABLE_PROJECT_CONFIG=1"))
         assertTrue(spec.args.contains("OPENCODE_DISABLE_FFF=1"))
         assertTrue(spec.args.contains("OPENCODE_DISABLE_CHANNEL_DB=1"))

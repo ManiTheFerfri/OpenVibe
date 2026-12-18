@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package ai.openvibe.android.engine.runtime
 
-import ai.openvibe.android.core.io.AtomicFilePersistence
 import ai.openvibe.android.core.preferences.OpenVibePreferencesRepository
 import ai.openvibe.android.engine.bootstrap.BootstrapFailureReason
 import ai.openvibe.android.engine.bootstrap.GitProxyRule
-import android.system.Os
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -273,14 +271,24 @@ class OpenChamberServerManager(
 
         for (attempt in 0..1) {
             val port = portAllocator()
-            val guestHomeDir = File(filesDir, "runtime/guest_home").apply { mkdirs() }
-            writeGuestHomeGitConfig(
-                guestHomeDir = guestHomeDir,
-                workspaceGuestDir = config.workspaceGuestDir,
-                userName = config.userName,
-                userEmail = config.userEmail,
-                gitProxyRules = config.gitProxyRules,
-            )
+            val guestHomeDir = File(filesDir, "runtime/guest_home")
+            if (SafeGuestFileIo.isSymbolicLink(guestHomeDir)) {
+                lastError = SecurityException("Refusing to use symlinked guest home directory: ${guestHomeDir.path}")
+                break
+            }
+            guestHomeDir.mkdirs()
+            try {
+                writeGuestHomeGitConfig(
+                    guestHomeDir = guestHomeDir,
+                    workspaceGuestDir = config.workspaceGuestDir,
+                    userName = config.userName,
+                    userEmail = config.userEmail,
+                    gitProxyRules = config.gitProxyRules,
+                )
+            } catch (err: SecurityException) {
+                lastError = err
+                break
+            }
 
             val spec = specBuilder.buildLaunchSpec(
                 port = port,
@@ -460,7 +468,7 @@ class OpenChamberServerManager(
         readerThread = null
     }
 
-    private fun writeGuestHomeGitConfig(
+    internal fun writeGuestHomeGitConfig(
         guestHomeDir: File,
         workspaceGuestDir: String,
         userName: String,
@@ -468,15 +476,23 @@ class OpenChamberServerManager(
         gitProxyRules: List<GitProxyRule>,
     ) {
         val gitConfigFile = File(guestHomeDir, ".gitconfig")
+        if (SafeGuestFileIo.isSymbolicLink(guestHomeDir)) {
+            throw SecurityException("Refusing to write .gitconfig inside symlinked directory: ${guestHomeDir.path}")
+        }
+        if (SafeGuestFileIo.isSymbolicLink(gitConfigFile)) {
+            throw SecurityException("Refusing to write .gitconfig through symlink: ${gitConfigFile.path}")
+        }
         val existing = parseExistingGitUser(gitConfigFile)
-        val resolvedName = (existing.first ?: userName).replace(Regex("[\r\n]+"), " ").trim()
-        val resolvedEmail = (existing.second ?: userEmail).replace(Regex("[\r\n]+"), " ").trim()
+        val resolvedName = SafeGuestFileIo.sanitizeGitUserField(existing.first, userName)
+        val resolvedEmail = SafeGuestFileIo.sanitizeGitUserField(existing.second, userEmail)
         val safeDirs = linkedSetOf(
             "/storage/emulated/0/OpenVibe/projects",
             "/root/projects-private",
         ).apply {
             val trimmed = workspaceGuestDir.trim()
-            if (trimmed.isNotEmpty() && !trimmed.contains('*')) add(trimmed)
+            if (SafeGuestFileIo.isValidGitSafeDirectory(workspaceGuestDir) && trimmed.isNotEmpty()) {
+                add(trimmed)
+            }
         }
         val text = buildString {
             appendLine("[user]")
@@ -496,20 +512,22 @@ class OpenChamberServerManager(
                 appendLine("\tdirectory = $dir")
             }
             for (rule in gitProxyRules) {
-                appendLine("[url \"http://127.0.0.1:${rule.gitProxyPort}/https/${rule.allowedHost}/\"]")
-                appendLine("\tinsteadOf = https://${rule.allowedHost}/")
+                if (rule.gitProxyPort in 1..65535 && SafeGuestFileIo.isValidGitProxyHost(rule.allowedHost)) {
+                    appendLine("[url \"http://127.0.0.1:${rule.gitProxyPort}/https/${rule.allowedHost}/\"]")
+                    appendLine("\tinsteadOf = https://${rule.allowedHost}/")
+                }
             }
         }
-        AtomicFilePersistence.writeBytesBlocking(gitConfigFile, text.toByteArray(Charsets.UTF_8))
-        runCatching { Os.chmod(gitConfigFile.absolutePath, 420) } // 0644
+        SafeGuestFileIo.writeRegularFileAtomicNoFollow(gitConfigFile, text.toByteArray(Charsets.UTF_8), mode = 420) // 0644
     }
 
     private fun parseExistingGitUser(gitConfig: File): Pair<String?, String?> {
-        if (!gitConfig.isFile) return null to null
+        val lines = runCatching { SafeGuestFileIo.readRegularFileLinesNoFollow(gitConfig) }.getOrNull()
+            ?: return null to null
         var inUser = false
         var name: String? = null
         var email: String? = null
-        for (rawLine in runCatching { gitConfig.readLines() }.getOrDefault(emptyList())) {
+        for (rawLine in lines) {
             val line = rawLine.trim()
             if (line.startsWith("[")) {
                 inUser = line.equals("[user]", ignoreCase = true)

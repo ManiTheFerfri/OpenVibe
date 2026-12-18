@@ -205,7 +205,7 @@ class OpenVibeEngineCoordinator(
         coordinatorMutex.withLock {
             val posixPath = storageManager.resolveDocumentTreeUriToPosixPath(treeUri)
                 ?: return@withLock Result.failure(
-                    IllegalArgumentException("Please select a local folder on device storage (cloud providers are not supported)."),
+                    IllegalArgumentException("Please select a local folder inside phone storage or SD card. Cloud, virtual, and restricted system folders (Android/data, Android/obb) are not supported."),
                 )
             applyWorkspaceSelectionLocked(posixPath)
         }

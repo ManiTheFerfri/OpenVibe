@@ -25,8 +25,9 @@ data class OpenChamberLaunchSpec(
  *
  * Uses OpenChamber's bundled UI/PTY/SSE stack (replacing the legacy `openvibe-opencode-bridge` +
  * native compose views for interactive UI) while keeping all PRoot kernel/glibc/seccomp/RO-config
- * hardening, vault-backed BYOK proxy injection (`OPENCODE_CONFIG_CONTENT`), and direct host phone
- * storage bind mounts intact.
+ * hardening, read-only vault-backed BYOK proxy config (`/run/openvibe-config/opencode.json`),
+ * file-based `OPENCHAMBER_UI_PASSWORD` loading (keeping secrets out of PRoot argv), and direct
+ * host phone storage bind mounts intact.
  */
 class OpenChamberLaunchSpecBuilder(
     private val filesDir: File,
@@ -76,6 +77,15 @@ class OpenChamberLaunchSpecBuilder(
             mkdirs()
             runCatching { Os.chmod(absolutePath, 448) }
         }
+        require(!SafeGuestFileIo.isSymbolicLink(synthesizedConfig.configDir)) {
+            "Refusing to write runtime credentials into symlinked config dir: ${synthesizedConfig.configDir.path}"
+        }
+        val uiPasswordFile = File(synthesizedConfig.configDir, UI_PASSWORD_FILENAME)
+        SafeGuestFileIo.writeRegularFileAtomicNoFollow(
+            target = uiPasswordFile,
+            bytes = "$uiPassword\n".toByteArray(Charsets.UTF_8),
+            mode = 256, // 0400
+        )
 
         val (maj, min, pat) = ProotSeccompSelfTester.parseKernelMajorMinorPatch(kernelReleaseProvider())
         val isArm64 = primaryAbiProvider() == "arm64-v8a"
@@ -106,23 +116,21 @@ class OpenChamberLaunchSpecBuilder(
             add("-b")
             add("/proc")
             for ((hostPath, guestPath) in fakeProcBinds) {
-                add("-b")
-                add("$hostPath:$guestPath")
+                addBindMount(hostPath, guestPath)
             }
-            add("-b")
-            add("${guestHomeDir.absolutePath}:/root")
-            add("-b")
-            add("${npmCacheDir.absolutePath}:/var/cache/npm")
-            add("-b")
-            add("${synthesizedConfig.configDir.absolutePath}:/run/openvibe-config")
-            add("-b")
-            add("${credBrokerDir.absolutePath}:/run/openvibe-cred")
+            addBindMount(guestHomeDir.absolutePath, "/root")
+            addBindMount(npmCacheDir.absolutePath, "/var/cache/npm")
+            addBindMount(synthesizedConfig.configDir.absolutePath, "/run/openvibe-config")
+            addBindMount(credBrokerDir.absolutePath, "/run/openvibe-cred")
 
             val seenBinds = HashSet<String>()
             for ((hostPath, guestPath) in extraBindMounts) {
                 val h = hostPath.trim()
                 val g = guestPath.trim()
-                if (h.isNotEmpty() && g.isNotEmpty() && File(h).exists() && seenBinds.add("$h:$g")) {
+                if (h.isEmpty() || g.isEmpty()) continue
+                requireBindPathSafe(h, "host")
+                requireBindPathSafe(g, "guest")
+                if (File(h).exists() && seenBinds.add("$h:$g")) {
                     add("-b")
                     add("$h:$g")
                 }
@@ -158,28 +166,31 @@ class OpenChamberLaunchSpecBuilder(
                     "--dns-result-order=ipv4first --require /opt/openvibe/android-shim.cjs",
             )
 
-            // OpenChamber + embedded OpenCode v2.5.1 config
+            // OpenChamber + embedded OpenCode v2.5.1 config (secrets stay out of PRoot argv)
             add("OPENCHAMBER_HOST=127.0.0.1")
             add("OPENCHAMBER_PORT=$port")
-            add("OPENCHAMBER_UI_PASSWORD=$uiPassword")
             add("OPENCHAMBER_RELAY_HOST=off")
             add("OPENCHAMBER_DESKTOP_NOTIFY=true")
             add("OPENCODE_BINARY=/opt/opencode/bin/opencode")
             add("OPENCHAMBER_OPENCODE_BIN=/opt/opencode/bin/opencode")
             add("OPENCODE_CONFIG_DIR=/run/openvibe-config")
             add("OPENCODE_CONFIG=/run/openvibe-config/opencode.json")
-            add("OPENCODE_CONFIG_CONTENT=${synthesizedConfig.opencodeJson}")
             add("OPENCODE_DB=/root/.local/share/opencode/opencode.db")
             add("OPENCODE_DISABLE_CHANNEL_DB=1")
             add("OPENCODE_DISABLE_FILEWATCHER=1")
             add("OPENCODE_DISABLE_FFF=1")
             add("OPENCODE_DISABLE_AUTOUPDATE=true")
             for ((key, value) in thermalEnvOverrides.toSortedMap()) {
-                if (key.isNotBlank()) {
+                if (key.isNotBlank() && !key.contains('=') && !key.contains('\u0000')) {
                     add("$key=$value")
                 }
             }
 
+            add("/bin/sh")
+            add("-c")
+            add("pw=\$(cat \"\$1\") || exit 1; export OPENCHAMBER_UI_PASSWORD=\"\$pw\"; unset pw; shift; exec \"\$@\"")
+            add("_")
+            add("/run/openvibe-config/$UI_PASSWORD_FILENAME")
             add("/usr/local/bin/node")
             add("/usr/local/lib/node_modules/@openchamber/web/build/bin/cli.js")
             add("serve")
@@ -243,5 +254,23 @@ class OpenChamberLaunchSpecBuilder(
             uptimeFile.absolutePath to "/proc/uptime",
             versionFile.absolutePath to "/proc/version",
         )
+    }
+
+    private fun MutableList<String>.addBindMount(hostPath: String, guestPath: String) {
+        val h = requireBindPathSafe(hostPath, "host")
+        val g = requireBindPathSafe(guestPath, "guest")
+        add("-b")
+        add("$h:$g")
+    }
+
+    private fun requireBindPathSafe(path: String, label: String): String {
+        require(path.isNotEmpty() && path.none { it == ':' || it == '\u0000' || it == '\r' || it == '\n' }) {
+            "Unsafe PRoot bind $label path: contains disallowed delimiter or control character"
+        }
+        return path
+    }
+
+    companion object {
+        const val UI_PASSWORD_FILENAME = ".openchamber-ui-password"
     }
 }

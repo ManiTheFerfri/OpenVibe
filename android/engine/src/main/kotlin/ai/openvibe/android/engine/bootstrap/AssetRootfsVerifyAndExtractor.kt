@@ -6,6 +6,7 @@ import ai.openvibe.android.core.concurrency.LockOrderTracker
 import ai.openvibe.android.core.io.AtomicFilePersistence
 import ai.openvibe.android.core.time.MonotonicClock
 import ai.openvibe.android.core.time.SystemMonotonicClock
+import ai.openvibe.android.engine.runtime.SafeGuestFileIo
 import android.content.Context
 import android.content.res.AssetManager
 import android.os.Build
@@ -440,11 +441,18 @@ class AssetRootfsVerifyAndExtractor(
         )
         safeChmod(profileFile, 0x1ED)
 
-        val rootHome = File(rootDir, "root").apply { mkdirs() }
+        val rootHome = File(rootDir, "root")
+        if (SafeGuestFileIo.isSymbolicLink(rootHome)) {
+            throw SecurityException("Refusing to write .gitconfig inside symlinked directory: ${rootHome.path}")
+        }
+        rootHome.mkdirs()
         val gitConfigFile = File(rootHome, ".gitconfig")
+        if (SafeGuestFileIo.isSymbolicLink(gitConfigFile)) {
+            throw SecurityException("Refusing to write .gitconfig through symlink: ${gitConfigFile.path}")
+        }
         val existingUser = parseExistingGitUserSection(gitConfigFile)
-        val resolvedName = (existingUser.first ?: userName).replace(Regex("[\r\n]+"), " ").trim()
-        val resolvedEmail = (existingUser.second ?: userEmail).replace(Regex("[\r\n]+"), " ").trim()
+        val resolvedName = SafeGuestFileIo.sanitizeGitUserField(existingUser.first, userName)
+        val resolvedEmail = SafeGuestFileIo.sanitizeGitUserField(existingUser.second, userEmail)
         val gitConfigText = buildString {
             appendLine("[user]")
             appendLine("\tname = $resolvedName")
@@ -460,11 +468,14 @@ class AssetRootfsVerifyAndExtractor(
             appendLine("\thelper = /opt/openvibe-shims/git-credential-openvibe")
             val safeDirs = linkedSetOf("/storage/emulated/0/OpenVibe/projects", "/root/projects-private")
             if (!activeProjectUuid.isNullOrBlank()) {
-                safeDirs += "/workspace/$activeProjectUuid"
+                val workspaceCandidate = "/workspace/$activeProjectUuid"
+                if (SafeGuestFileIo.isValidGitSafeDirectory(workspaceCandidate)) {
+                    safeDirs += workspaceCandidate
+                }
             }
             for (dir in additionalSafeDirectories) {
                 val trimmed = dir.trim()
-                if (trimmed.isNotEmpty() && !trimmed.contains('*')) {
+                if (SafeGuestFileIo.isValidGitSafeDirectory(dir) && trimmed.isNotEmpty()) {
                     safeDirs += trimmed
                 }
             }
@@ -475,20 +486,22 @@ class AssetRootfsVerifyAndExtractor(
                 }
             }
             for (rule in gitProxyRules) {
-                appendLine("[url \"http://127.0.0.1:${rule.gitProxyPort}/https/${rule.allowedHost}/\"]")
-                appendLine("\tinsteadOf = https://${rule.allowedHost}/")
+                if (rule.gitProxyPort in 1..65535 && SafeGuestFileIo.isValidGitProxyHost(rule.allowedHost)) {
+                    appendLine("[url \"http://127.0.0.1:${rule.gitProxyPort}/https/${rule.allowedHost}/\"]")
+                    appendLine("\tinsteadOf = https://${rule.allowedHost}/")
+                }
             }
         }
-        atomicIo.writeBytesBlocking(gitConfigFile, gitConfigText.toByteArray(Charsets.UTF_8))
-        safeChmod(gitConfigFile, 0x1A4)
+        SafeGuestFileIo.writeRegularFileAtomicNoFollow(gitConfigFile, gitConfigText.toByteArray(Charsets.UTF_8), mode = 0x1A4)
     }
 
     private fun parseExistingGitUserSection(gitConfig: File): Pair<String?, String?> {
-        if (!gitConfig.isFile) return null to null
+        val lines = runCatching { SafeGuestFileIo.readRegularFileLinesNoFollow(gitConfig) }.getOrNull()
+            ?: return null to null
         var inUser = false
         var name: String? = null
         var email: String? = null
-        for (rawLine in gitConfig.readLines()) {
+        for (rawLine in lines) {
             val line = rawLine.trim()
             if (line.startsWith("[")) {
                 inUser = line.equals("[user]", ignoreCase = true)

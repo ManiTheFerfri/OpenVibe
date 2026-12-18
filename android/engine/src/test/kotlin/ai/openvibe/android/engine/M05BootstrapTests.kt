@@ -142,15 +142,29 @@ class M05BootstrapTests {
         extractor.synthesiseBaseGuestFiles(
             rootDir = oldRootfs,
             activeProjectUuid = "proj-123",
-            gitProxyRules = listOf(GitProxyRule(allowedHost = "github.com", gitProxyPort = 4099)),
+            gitProxyRules = listOf(
+                GitProxyRule(allowedHost = "github.com", gitProxyPort = 4099),
+                GitProxyRule(allowedHost = "bad.com/\"]\n[core]\n\tfsmonitor=evil", gitProxyPort = 4099),
+            ),
+            additionalSafeDirectories = listOf("/storage/emulated/0/bad\n[core]\n\tsshCommand=pwned"),
         )
         val synthesized = gitConfig.readText()
         assertTrue(synthesized.contains("name = Mani"))
         assertTrue(synthesized.contains("email = mani@example.com"))
         assertTrue(synthesized.contains("directory = /workspace/proj-123"))
         assertFalse("Wildcard safe.directory = * is strictly forbidden", synthesized.contains("directory = *"))
+        assertFalse("Injected fsmonitor must be rejected", synthesized.contains("fsmonitor"))
+        assertFalse("Injected sshCommand must be rejected", synthesized.contains("sshCommand"))
         assertTrue(synthesized.contains("[url \"http://127.0.0.1:4099/https/github.com/\"]"))
         assertTrue(synthesized.contains("insteadOf = https://github.com/"))
+
+        // Symlinked .gitconfig must be refused
+        val victim = File(filesRoot, "victim_m05.txt").apply { writeText("keep") }
+        gitConfig.delete()
+        java.nio.file.Files.createSymbolicLink(gitConfig.toPath(), victim.toPath())
+        val symRes = runCatching { extractor.synthesiseBaseGuestFiles(rootDir = oldRootfs) }
+        assertTrue("Expected SecurityException on symlinked .gitconfig", symRes.exceptionOrNull() is SecurityException)
+        assertEquals("keep", victim.readText())
     }
 
     @Test

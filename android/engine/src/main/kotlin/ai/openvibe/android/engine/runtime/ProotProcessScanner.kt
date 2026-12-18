@@ -15,8 +15,10 @@ data class OrphanProcessMatch(
 /**
  * Enumerates `/proc/<pid>` strictly owned by this app UID (`myUid`) and matching OpenVibe's
  * isolated `filesDir` guest runtime (`libproot.so`, `@openchamber/web`, `openvibe-opencode-bridge.mjs`,
- * `/opt/opencode/bin/opencode`), verifying `starttime` before sending signals so stale PIDs
- * after crashes are reaped safely without PID-reuse hazards.
+ * `/opt/opencode/bin/opencode`), verifying `starttime`, process state (skipping zombies), and UID
+ * before sending signals so stale PIDs after crashes are reaped safely without PID-reuse hazards.
+ *
+ * Secret env vars and auth headers are redacted from [OrphanProcessMatch.cmdlineSummary].
  */
 class ProotProcessScanner(
     private val filesDir: File,
@@ -28,7 +30,8 @@ class ProotProcessScanner(
     fun findOwnedRuntimeProcesses(): List<OrphanProcessMatch> {
         val selfPid = selfPidProvider()
         val selfUid = selfUidProvider()
-        val filesPrefix = runCatching { filesDir.canonicalPath }.getOrDefault(filesDir.absolutePath)
+        val canonicalFilesPrefix = runCatching { filesDir.canonicalPath }.getOrDefault(filesDir.absolutePath).trimEnd('/')
+        val rawFilesPrefix = filesDir.absolutePath.trimEnd('/')
         val entries = procRootDir.listFiles() ?: return emptyList()
         val matches = mutableListOf<OrphanProcessMatch>()
 
@@ -37,30 +40,31 @@ class ProotProcessScanner(
             if (pid <= 1 || pid == selfPid) continue
             if (readRealUid(procEntry) != selfUid) continue
             val cmdArgs = readCmdlineArgs(procEntry) ?: continue
-            val cmdJoined = cmdArgs.joinToString(" ")
-            val belongsToFilesDir = cmdJoined.contains(filesPrefix) || cmdJoined.contains(filesDir.absolutePath)
-            val isOpenVibeGuest = cmdJoined.contains("@openchamber/web") ||
-                cmdJoined.contains("openvibe-opencode-bridge.mjs") ||
-                cmdJoined.contains("/opt/opencode/bin/opencode")
-            if (!belongsToFilesDir && !isOpenVibeGuest) continue
-            val starttime = readStarttime(procEntry) ?: continue
+            if (!matchesOwnedRuntime(cmdArgs, canonicalFilesPrefix, rawFilesPrefix)) continue
+            val procStat = readProcStateAndStarttime(procEntry) ?: continue
+            if (isExitedState(procStat.state)) continue
             matches += OrphanProcessMatch(
                 pid = pid,
-                starttime = starttime,
-                cmdlineSummary = cmdJoined.take(180),
+                starttime = procStat.starttime,
+                cmdlineSummary = redactCmdlineSummary(cmdArgs),
             )
         }
         return matches
     }
 
     fun reapOrphanedDaemons(waitMs: Long = 600L): Int {
+        val selfUid = selfUidProvider()
         val orphans = findOwnedRuntimeProcesses()
         if (orphans.isEmpty()) return 0
 
+        var signaledCount = 0
         for (match in orphans) {
             val procDir = File(procRootDir, match.pid.toString())
-            if (readStarttime(procDir) == match.starttime && readRealUid(procDir) == selfUidProvider()) {
-                runCatching { signalSender(match.pid, OsConstants.SIGTERM) }
+            if (isLiveMatchingProcess(procDir, match.starttime, selfUid)) {
+                runCatching {
+                    signalSender(match.pid, OsConstants.SIGTERM)
+                    signaledCount++
+                }
             }
         }
 
@@ -68,24 +72,88 @@ class ProotProcessScanner(
         while (System.nanoTime() < deadlineNs) {
             val remaining = orphans.filter { match ->
                 val procDir = File(procRootDir, match.pid.toString())
-                readStarttime(procDir) == match.starttime
+                isLiveMatchingProcess(procDir, match.starttime, selfUid)
             }
-            if (remaining.isEmpty()) return orphans.size
+            if (remaining.isEmpty()) return signaledCount
             try {
                 Thread.sleep(50L)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
-                break
+                return signaledCount
             }
         }
 
         for (match in orphans) {
             val procDir = File(procRootDir, match.pid.toString())
-            if (readStarttime(procDir) == match.starttime && readRealUid(procDir) == selfUidProvider()) {
+            if (isLiveMatchingProcess(procDir, match.starttime, selfUid)) {
                 runCatching { signalSender(match.pid, OsConstants.SIGKILL) }
             }
         }
-        return orphans.size
+        return signaledCount
+    }
+
+    private fun isLiveMatchingProcess(procDir: File, expectedStarttime: Long, expectedUid: Int): Boolean {
+        val procStat = readProcStateAndStarttime(procDir) ?: return false
+        if (isExitedState(procStat.state)) return false
+        if (procStat.starttime != expectedStarttime) return false
+        return readRealUid(procDir) == expectedUid
+    }
+
+    private fun isExitedState(state: Char): Boolean =
+        state == 'Z' || state == 'X' || state == 'x'
+
+    private fun matchesOwnedRuntime(
+        cmdArgs: List<String>,
+        canonicalFilesPrefix: String,
+        rawFilesPrefix: String,
+    ): Boolean {
+        if (cmdArgs.isEmpty()) return false
+        val arg0 = cmdArgs[0]
+        val exeName = arg0.substringAfterLast('/')
+
+        val isProotExe = exeName == "libproot.so" || exeName == "proot"
+        if (isProotExe) {
+            if (startsWithPathPrefix(arg0, canonicalFilesPrefix) || startsWithPathPrefix(arg0, rawFilesPrefix)) {
+                return true
+            }
+            for (i in 1 until cmdArgs.size - 1) {
+                if (cmdArgs[i] == "-r" || cmdArgs[i] == "--rootfs") {
+                    val rootArg = cmdArgs[i + 1]
+                    if (startsWithPathPrefix(rootArg, canonicalFilesPrefix) || startsWithPathPrefix(rootArg, rawFilesPrefix)) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        if (exeName == "opencode" && arg0 == OPENCODE_GUEST_BIN) {
+            return true
+        }
+
+        if (exeName == "node" || exeName == "sh" || exeName == "dash" || exeName == "bash") {
+            for (i in 1 until cmdArgs.size) {
+                val token = cmdArgs[i]
+                if (token == OPENCHAMBER_CLI_PATH || token == BRIDGE_SCRIPT_PATH) {
+                    return true
+                }
+                if (token == "-c" && i + 1 < cmdArgs.size) {
+                    val script = cmdArgs[i + 1]
+                    if (script.contains("exec $BRIDGE_SCRIPT_PATH") ||
+                        script.contains("exec /usr/local/bin/node $BRIDGE_SCRIPT_PATH") ||
+                        script.contains(OPENCHAMBER_CLI_PATH)
+                    ) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun startsWithPathPrefix(path: String, prefix: String): Boolean {
+        if (prefix.isEmpty()) return false
+        return path == prefix || path.startsWith("$prefix/")
     }
 
     private fun readRealUid(procDir: File): Int? {
@@ -104,12 +172,46 @@ class ProotProcessScanner(
             .takeIf { it.isNotEmpty() }
     }
 
-    private fun readStarttime(procDir: File): Long? {
+    private fun readProcStateAndStarttime(procDir: File): ProcStatInfo? {
         val raw = runCatching { File(procDir, "stat").readText() }.getOrNull() ?: return null
         val closeParen = raw.lastIndexOf(')')
         if (closeParen < 0 || closeParen + 2 >= raw.length) return null
         val tail = raw.substring(closeParen + 2).trim().split(Regex("\\s+"))
+        val state = tail.getOrNull(0)?.firstOrNull() ?: return null
         // Field 22 is starttime (index 19 in zero-based tail after comm + space).
-        return tail.getOrNull(19)?.toLongOrNull()
+        val starttime = tail.getOrNull(19)?.toLongOrNull() ?: return null
+        return ProcStatInfo(state = state, starttime = starttime)
+    }
+
+    private data class ProcStatInfo(
+        val state: Char,
+        val starttime: Long,
+    )
+
+    companion object {
+        private const val OPENCODE_GUEST_BIN = "/opt/opencode/bin/opencode"
+        private const val OPENCHAMBER_CLI_PATH = "/usr/local/lib/node_modules/@openchamber/web/build/bin/cli.js"
+        private const val BRIDGE_SCRIPT_PATH = "/opt/opencode/bin/openvibe-opencode-bridge.mjs"
+        private const val MAX_SUMMARY_LENGTH = 180
+
+        private val SECRET_ENV_ARG_REGEX = Regex(
+            pattern = "^(OPENCHAMBER_UI_PASSWORD|OPENCODE_CONFIG_CONTENT|OPENCODE_PASSWORD|AUTHORIZATION|X[-_]OPENVIBE[-_]PROXY[-_]TOKEN)=.*$",
+            option = RegexOption.IGNORE_CASE,
+        )
+        private val INLINE_SECRET_KV_REGEX = Regex(
+            pattern = "(?i)(OPENCHAMBER_UI_PASSWORD|OPENCODE_CONFIG_CONTENT|OPENCODE_PASSWORD|x-openvibe-proxy-token|authorization)(\\s*[:=]\\s*)(\"[^\"]*\"|'[^']*'|(?i:bearer|basic)\\s+[^\\s,;]+|[^\\s,;]+)",
+        )
+
+        internal fun redactCmdlineSummary(cmdArgs: List<String>): String =
+            cmdArgs.joinToString(" ") { arg ->
+                val envMatch = SECRET_ENV_ARG_REGEX.matchEntire(arg)
+                if (envMatch != null) {
+                    "${envMatch.groupValues[1]}=[REDACTED]"
+                } else {
+                    INLINE_SECRET_KV_REGEX.replace(arg) { m ->
+                        "${m.groupValues[1]}${m.groupValues[2]}[REDACTED]"
+                    }
+                }
+            }.take(MAX_SUMMARY_LENGTH)
     }
 }

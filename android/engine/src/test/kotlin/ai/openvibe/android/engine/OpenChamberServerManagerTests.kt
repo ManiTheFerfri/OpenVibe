@@ -3,6 +3,7 @@ package ai.openvibe.android.engine
 
 import ai.openvibe.android.core.preferences.ApiProfile
 import ai.openvibe.android.core.preferences.OpenVibePreferencesRepository
+import ai.openvibe.android.engine.bootstrap.GitProxyRule
 import ai.openvibe.android.engine.bootstrap.ProotCommandResult
 import ai.openvibe.android.engine.bootstrap.ProotProcessExecutor
 import ai.openvibe.android.engine.bootstrap.ProotSeccompSelfTester
@@ -32,6 +33,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -93,9 +95,110 @@ class OpenChamberServerManagerTests {
         assertTrue(spec.args.contains("4.14.190-openvibe-arm64"))
         assertTrue(spec.args.any { it.contains("--require /opt/openvibe/android-shim.cjs") })
         assertTrue(spec.args.contains("OPENCODE_BINARY=/opt/opencode/bin/opencode"))
+        assertTrue(spec.args.contains("OPENCODE_CONFIG=/run/openvibe-config/opencode.json"))
+        assertTrue(spec.args.contains("OPENCODE_CONFIG_DIR=/run/openvibe-config"))
+        assertFalse(
+            "OPENCODE_CONFIG_CONTENT must not be exposed in PRoot argv",
+            spec.args.any { it.startsWith("OPENCODE_CONFIG_CONTENT=") },
+        )
+        assertFalse(
+            "OPENCHAMBER_UI_PASSWORD must not be exposed in PRoot argv",
+            spec.args.any { it.startsWith("OPENCHAMBER_UI_PASSWORD=") || it.contains(spec.uiPassword) },
+        )
+        assertFalse(
+            "OPENCHAMBER_UI_PASSWORD must not be exposed in hostEnv",
+            spec.hostEnv.containsKey("OPENCHAMBER_UI_PASSWORD"),
+        )
+        val pwFile = File(cfg.configDir, OpenChamberLaunchSpecBuilder.UI_PASSWORD_FILENAME)
+        assertTrue(pwFile.isFile)
+        assertEquals(spec.uiPassword, pwFile.readText().trim())
         assertTrue(spec.args.contains("OPENCHAMBER_HOST=127.0.0.1"))
         assertTrue(spec.args.contains("OPENCHAMBER_PORT=4197"))
         assertTrue(spec.args.contains("/usr/local/lib/node_modules/@openchamber/web/build/bin/cli.js"))
+
+        // Reject literal ':' in PRoot -b bind specs
+        val colonRejected = runCatching {
+            builder.buildLaunchSpec(
+                port = 4197,
+                synthesizedConfig = cfg,
+                workspaceGuestDir = "/root/projects-private",
+                workspaceHostDir = "/root/projects-private",
+                extraBindMounts = listOf("/tmp/evil:bind" to "/guest"),
+                totalRamBytes = 6L * 1024L * 1024L * 1024L,
+            )
+        }
+        assertTrue("Expected colon in host bind path to be rejected", colonRejected.isFailure)
+        val guestColonRejected = runCatching {
+            builder.buildLaunchSpec(
+                port = 4197,
+                synthesizedConfig = cfg,
+                workspaceGuestDir = "/root/projects-private",
+                workspaceHostDir = "/root/projects-private",
+                extraBindMounts = listOf(filesRoot.absolutePath to "/guest:evil"),
+                totalRamBytes = 6L * 1024L * 1024L * 1024L,
+            )
+        }
+        assertTrue("Expected colon in guest bind path to be rejected", guestColonRejected.isFailure)
+    }
+
+    @Test
+    fun gitConfigRejectsIniInjectionAndRefusesSymlinks() {
+        val root = tempDir.newFolder("gitcfg-sec")
+        val nativeDir = File(root, "native").apply { mkdirs() }
+        File(nativeDir, "libproot.so").writeText("elf")
+        File(nativeDir, "libproot_loader.so").writeText("elf")
+        val filesRoot = File(root, "files").apply { mkdirs() }
+        File(filesRoot, "rootfs").mkdirs()
+        val guestHome = File(filesRoot, "runtime/guest_home").apply { mkdirs() }
+
+        val manager = OpenChamberServerManager(
+            filesDir = filesRoot,
+            specBuilder = OpenChamberLaunchSpecBuilder(
+                filesDir = filesRoot,
+                nativeLibraryDir = nativeDir,
+                kernelReleaseProvider = { "5.10.168-android13" },
+                primaryAbiProvider = { "arm64-v8a" },
+                procStatReadableProvider = { true },
+            ),
+            preferencesRepository = newPrefs("gitcfg-sec"),
+        )
+
+        manager.writeGuestHomeGitConfig(
+            guestHomeDir = guestHome,
+            workspaceGuestDir = "/storage/emulated/0/proj\n[core]\n\tsshCommand = pwned",
+            userName = "Alice\n[alias]\n\tst = !evil",
+            userEmail = "alice@example.com\r\n[http]\n\tsslVerify = false",
+            gitProxyRules = listOf(
+                GitProxyRule(allowedHost = "github.com", gitProxyPort = 4099),
+                GitProxyRule(allowedHost = "evil.com/\"]\n[core]\n\tsshCommand=pwned", gitProxyPort = 4099),
+                GitProxyRule(allowedHost = "-badhost.com", gitProxyPort = 4099),
+                GitProxyRule(allowedHost = "host.com:99999", gitProxyPort = 4099),
+            ),
+        )
+        val rendered = File(guestHome, ".gitconfig").readText()
+        assertFalse("Injected sshCommand must not appear", rendered.contains("sshCommand"))
+        assertFalse("Injected alias section must not appear", rendered.contains("[alias]"))
+        assertFalse("Injected http section must not appear", rendered.contains("[http]"))
+        assertFalse("Invalid -badhost must not appear", rendered.contains("-badhost.com"))
+        assertFalse("Out-of-range port host must not appear", rendered.contains("99999"))
+        assertTrue("Valid proxy host must remain", rendered.contains("insteadOf = https://github.com/"))
+
+        // Symlinked .gitconfig must be refused without modifying the link target
+        val victim = File(root, "victim.txt").apply { writeText("untouched") }
+        val symHome = File(root, "sym_home").apply { mkdirs() }
+        val symConfig = File(symHome, ".gitconfig").toPath()
+        Files.createSymbolicLink(symConfig, victim.toPath())
+        val symErr = runCatching {
+            manager.writeGuestHomeGitConfig(
+                guestHomeDir = symHome,
+                workspaceGuestDir = "/root/projects-private",
+                userName = "Alice",
+                userEmail = "alice@example.com",
+                gitProxyRules = emptyList(),
+            )
+        }
+        assertTrue("Expected SecurityException on symlinked .gitconfig", symErr.exceptionOrNull() is SecurityException)
+        assertEquals("untouched", victim.readText())
     }
 
     @Test
