@@ -101,6 +101,14 @@
             android:name="ai.opencode.feature.system.intents.BackgroundCallActivity"
             tools:node="remove" />
 
+        <receiver
+            android:name="ai.openvibe.android.app.PermissionDecisionBroadcastReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="ai.openvibe.android.ACTION_PERMISSION_DECISION" />
+            </intent-filter>
+        </receiver>
+
         <!-- WorkManager starts on demand with OpenCodeApplication's configuration. -->
         <provider
             android:name="androidx.startup.InitializationProvider"

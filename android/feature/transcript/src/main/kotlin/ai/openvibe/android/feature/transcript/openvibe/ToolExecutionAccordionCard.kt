@@ -67,7 +67,7 @@ fun ToolExecutionAccordionCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = OpenCodeTheme.colors
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(tool.toolCallId) { mutableStateOf(false) }
     var elapsedMs by remember(tool.toolCallId, tool.status, tool.startedElapsedMs, tool.fixedDurationMs) {
         mutableLongStateOf(
             tool.fixedDurationMs ?: (nowElapsedProvider() - tool.startedElapsedMs).coerceAtLeast(0L),

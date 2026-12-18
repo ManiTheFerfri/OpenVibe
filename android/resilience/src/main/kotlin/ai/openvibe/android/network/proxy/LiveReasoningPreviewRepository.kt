@@ -1,5 +1,6 @@
 package ai.openvibe.android.network.proxy
 
+import ai.opencode.core.dependencies.DependencyKey
 import ai.openvibe.android.core.time.MonotonicClock
 import ai.openvibe.android.core.time.SystemMonotonicClock
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,7 +88,11 @@ class LiveReasoningPreviewRepository(
         }
     }
 
-    companion object {
+    companion object Key : DependencyKey<LiveReasoningPreviewRepository> {
+        override val liveValue: LiveReasoningPreviewRepository by lazy {
+            LiveReasoningPreviewRepository()
+        }
+
         const val REASONING_UI_THROTTLE_MS = 32L
         const val MAX_PREVIEW_CHARS = 4_000
     }

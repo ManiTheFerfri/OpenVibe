@@ -8,10 +8,20 @@ import ai.opencode.core.store.rememberScope
 import ai.opencode.feature.drawer.HomeFeature
 import ai.opencode.feature.drawer.HomeView
 import ai.opencode.feature.media.MediaView
+import ai.opencode.feature.session.SessionFeature
+import ai.opencode.feature.session.isRunning
+import ai.opencode.feature.session.permissionRequests
+import ai.opencode.server.OpenCodeClient
 import ai.opencode.server.OpenCodeServer
+import ai.opencode.server.model.OpenCodeDelivery
+import ai.opencode.server.model.OpenCodePermissionReply
+import ai.opencode.server.model.OpenCodePermissionRequest
+import ai.opencode.server.model.OpenCodeToolCall
+import ai.opencode.server.model.OpenCodeTranscriptItem
 import ai.openvibe.android.core.database.OpenVibeCoreDatabase
 import ai.openvibe.android.core.database.WorkspaceConflictEntity
 import ai.openvibe.android.core.database.WorkspaceLockState
+import ai.openvibe.android.core.time.MonotonicClock
 import ai.openvibe.android.engine.ipc.GuestPortScanner
 import ai.openvibe.android.engine.runtime.EngineLifecycleRepository
 import ai.openvibe.android.engine.runtime.EngineLifecycleSnapshot
@@ -19,6 +29,9 @@ import ai.openvibe.android.engine.runtime.EngineRuntimeState
 import ai.openvibe.android.engine.runtime.ProotCommandSpecificationBuilder
 import ai.openvibe.android.engine.service.EngineControlBridge
 import ai.openvibe.android.engine.service.EngineForegroundService
+import ai.openvibe.android.feature.composer.openvibe.PermissionDecisionCoordinator
+import ai.openvibe.android.feature.composer.openvibe.PromptComposerDock
+import ai.openvibe.android.feature.composer.openvibe.DuplicateToolReplayApprovalCard
 import ai.openvibe.android.feature.drawer.conflict.AbortAndUnlockCoordinator
 import ai.openvibe.android.feature.drawer.conflict.ConflictResolutionChoice
 import ai.openvibe.android.feature.drawer.conflict.ExternalConflictResolutionModal
@@ -34,6 +47,14 @@ import ai.openvibe.android.feature.media.terminal.AnsiVt100RingBufferParser
 import ai.openvibe.android.feature.media.terminal.EmbeddedTerminalSheet
 import ai.openvibe.android.feature.media.terminal.VirtualizedTerminalCanvas
 import ai.openvibe.android.feature.transcript.diff.SideBySideAndUnifiedDiffViewer
+import ai.openvibe.android.feature.transcript.openvibe.LiveReasoningStreamingCard
+import ai.openvibe.android.feature.transcript.openvibe.SessionTimelineEntry
+import ai.openvibe.android.feature.transcript.openvibe.SessionTimelineLazyList
+import ai.openvibe.android.feature.transcript.openvibe.ToolExecutionStatus
+import ai.openvibe.android.feature.transcript.openvibe.ToolExecutionUiModel
+import ai.openvibe.android.network.proxy.DuplicateToolHoldRequest
+import ai.openvibe.android.network.proxy.HostResilienceInterceptor
+import ai.openvibe.android.network.proxy.LiveReasoningPreviewRepository
 import ai.openvibe.android.resilience.preview.PreviewLoopbackProxy
 import ai.openvibe.android.ui.state.EngineBadgeUiState
 import ai.openvibe.android.ui.state.OpenVibeWorkspaceUiState
@@ -57,7 +78,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -72,6 +95,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -79,10 +103,12 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import java.io.File
+import java.util.UUID
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -117,6 +143,24 @@ fun EmbeddedWorkspaceShell(
     val targetFileLocks by workspaceLocks.targetFileLocks.collectAsState()
     val engineSnapshot by engineRepo.snapshot.collectAsState()
     val lockState by workspaceLocks.lockState.collectAsState()
+    val liveReasoningRepo = remember { dependency(LiveReasoningPreviewRepository) }
+    val liveReasoningSnapshot by liveReasoningRepo.preview.collectAsState()
+    val monotonicClock = remember { dependency(MonotonicClock) }
+    val permissionCoordinator = remember(monotonicClock) {
+        PermissionDecisionCoordinator(
+            clock = monotonicClock,
+            replySender = { srv, sid, rid, rep, msg ->
+                dependency(OpenCodeClient).replyPermission(srv, sid, rid, rep, msg)
+            },
+        )
+    }
+    val promptFieldState = rememberTextFieldState()
+    var useOpenVibeTimeline by rememberSaveable { mutableStateOf(false) }
+    var permissionSeenAt by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var activeInterceptor by remember { mutableStateOf<HostResilienceInterceptor?>(null) }
+    val pendingDuplicateHolds by (activeInterceptor?.pendingDuplicateHolds
+        ?.collectAsState()
+        ?: remember { mutableStateOf<List<DuplicateToolHoldRequest>>(emptyList()) })
     var projects by remember { mutableStateOf<ImmutableList<ProjectSummaryUiModel>>(persistentListOf()) }
     var activeProject by remember { mutableStateOf<ProjectSummaryUiModel?>(null) }
     var showProjectPicker by rememberSaveable { mutableStateOf(false) }
@@ -272,8 +316,137 @@ fun EmbeddedWorkspaceShell(
                 )
             },
             timelineContent = {
-                Box(modifier.fillMaxSize()) {
-                    MediaView { HomeView(home) }
+                val sessionDetail by home.observe { it.sessionDetail }
+                val homeServer by home.observe { it.server }
+                val pendingRequests = sessionDetail?.permissionRequests.orEmpty()
+                val firstPermission = pendingRequests.firstOrNull()
+                val firstPermissionPair = firstPermission?.let { req ->
+                    req to (permissionSeenAt[req.id] ?: monotonicClock.elapsedRealtime())
+                }
+                val activeDuplicateHold = pendingDuplicateHolds.firstOrNull()
+
+                LaunchedEffect(pendingRequests, homeServer) {
+                    val activeIds = pendingRequests.mapTo(HashSet()) { it.id }
+                    val nowMs = monotonicClock.elapsedRealtime()
+                    val nextMap = permissionSeenAt.filterKeys { it in activeIds }.toMutableMap()
+                    for (req in pendingRequests) {
+                        nextMap.putIfAbsent(req.id, nowMs)
+                    }
+                    permissionSeenAt = nextMap
+                    if (pendingRequests.isEmpty()) return@LaunchedEffect
+                    while (true) {
+                        delay(5_000L)
+                        for (req in pendingRequests) {
+                            val askedAt = nextMap[req.id] ?: nowMs
+                            runCatching {
+                                permissionCoordinator.evaluateTimeoutAndAutoRejectIfExpired(
+                                    server = homeServer,
+                                    request = req,
+                                    askedAtElapsedMs = askedAt,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { useOpenVibeTimeline = !useOpenVibeTimeline },
+                            modifier = Modifier
+                                .heightIn(min = UiHarnessConstants.MIN_TOUCH_TARGET_DP)
+                                .testTag("openvibe_toggle_timeline_mode_btn"),
+                        ) {
+                            Text(if (useOpenVibeTimeline) "Standard View" else "Agent Timeline")
+                        }
+                    }
+                    if (useOpenVibeTimeline) {
+                        val timelineEntries = remember(sessionDetail?.items, monotonicClock) {
+                            projectSessionTimelineEntries(
+                                items = sessionDetail?.items.orEmpty(),
+                                fallbackElapsedMs = monotonicClock.elapsedRealtime(),
+                            )
+                        }
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            SessionTimelineLazyList(
+                                entries = timelineEntries,
+                                reasoningFlow = liveReasoningRepo.preview,
+                            )
+                        }
+                        PromptComposerDock(
+                            textFieldState = promptFieldState,
+                            isTurnRunning = sessionDetail?.isRunning == true || engineSnapshot.activeTurnUuid != null,
+                            pendingPermission = firstPermissionPair,
+                            pendingDuplicateHold = activeDuplicateHold,
+                            interceptor = activeInterceptor,
+                            clock = monotonicClock,
+                            onPermissionDecision = { req, reply ->
+                                scope.launch {
+                                    permissionCoordinator.submitDecision(
+                                        server = homeServer,
+                                        sessionID = req.sessionID,
+                                        requestID = req.id,
+                                        reply = reply,
+                                    )
+                                }
+                            },
+                            onSendPrompt = { promptText ->
+                                val sid = sessionDetail?.session?.id ?: engineSnapshot.activeSessionId
+                                if (!sid.isNullOrBlank()) {
+                                    scope.launch {
+                                        runCatching {
+                                            dependency(OpenCodeClient).sendPrompt(
+                                                homeServer,
+                                                sid,
+                                                promptText,
+                                                emptyList(),
+                                                emptyList(),
+                                                "msg_${UUID.randomUUID()}",
+                                                OpenCodeDelivery.Steer,
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            onHaltTurn = {
+                                val turnId = engineSnapshot.activeTurnUuid ?: "manual-halt"
+                                val sid = sessionDetail?.session?.id ?: engineSnapshot.activeSessionId
+                                scope.launch {
+                                    engineRepo.haltActiveTurn(turnId)
+                                    if (!sid.isNullOrBlank()) {
+                                        runCatching { dependency(OpenCodeClient).interrupt(homeServer, sid) }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.imePadding(),
+                        )
+                    } else {
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            MediaView { HomeView(home) }
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (liveReasoningSnapshot.previewText.isNotBlank()) {
+                                    LiveReasoningStreamingCard(reasoningFlow = liveReasoningRepo.preview)
+                                }
+                                if (activeDuplicateHold != null) {
+                                    DuplicateToolReplayApprovalCard(
+                                        hold = activeDuplicateHold,
+                                        interceptor = activeInterceptor,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             },
             codeDiffsContent = {
@@ -489,7 +662,17 @@ fun EmbeddedWorkspaceShell(
                                 portScanner.probeManualPort(requested)
                                     .map { detected -> previewProxy.createPreviewBootstrapUrl(detected.port) }
                             },
-                            onStageConsoleErrorToPrompt = { _ -> },
+                            onStageConsoleErrorToPrompt = { fencedBlock ->
+                                promptFieldState.edit {
+                                    if (length > 0 && !toString().endsWith("\n")) {
+                                        append("\n\n")
+                                    }
+                                    append(fencedBlock)
+                                }
+                                activePreviewPort = null
+                                selectedTab = WorkspaceTab.TIMELINE
+                                useOpenVibeTimeline = true
+                            },
                             onDismiss = { activePreviewPort = null },
                         )
                     }
@@ -604,4 +787,102 @@ private fun scanWorkspaceTreeUiNodes(
     }
     walk(workspaceDir, "", 0)
     return result
+}
+
+private fun projectSessionTimelineEntries(
+    items: List<OpenCodeTranscriptItem>,
+    fallbackElapsedMs: Long,
+): List<SessionTimelineEntry> = items.mapNotNull { item ->
+    when (item) {
+        is OpenCodeTranscriptItem.UserText -> SessionTimelineEntry.UserPrompt(
+            stableId = item.id,
+            text = item.text,
+        )
+        is OpenCodeTranscriptItem.AssistantMarkdown -> {
+            val fenceIdx = item.text.indexOf("```")
+            if (fenceIdx >= 0) {
+                val prose = item.text.substring(0, fenceIdx).trim()
+                val tail = item.text.substring(fenceIdx + 3)
+                val closeIdx = tail.indexOf("```")
+                val codeBlock = if (closeIdx >= 0) {
+                    tail.substring(0, closeIdx).substringAfter('\n', tail.substring(0, closeIdx)).trim()
+                } else {
+                    tail.trim()
+                }
+                SessionTimelineEntry.AssistantMessage(
+                    stableId = item.id,
+                    text = prose,
+                    codeFenceSample = codeBlock.ifBlank { null },
+                )
+            } else {
+                SessionTimelineEntry.AssistantMessage(
+                    stableId = item.id,
+                    text = item.text,
+                )
+            }
+        }
+        is OpenCodeTranscriptItem.Tool -> {
+            val call = item.call
+            val normalizedName = when (call.name) {
+                "bash" -> "shell"
+                "task" -> "subagent"
+                else -> call.name
+            }
+            val uiStatus = when (call.status) {
+                OpenCodeToolCall.Status.Streaming,
+                OpenCodeToolCall.Status.Running,
+                -> ToolExecutionStatus.RUNNING
+                OpenCodeToolCall.Status.Completed -> ToolExecutionStatus.COMPLETED
+                OpenCodeToolCall.Status.Error -> {
+                    if (call.errorType == "permission.rejected") {
+                        ToolExecutionStatus.REJECTED
+                    } else {
+                        ToolExecutionStatus.FAILED
+                    }
+                }
+            }
+            val durationMs = if (call.startedAt != null && call.completedAt != null) {
+                (call.completedAt!!.toEpochMilli() - call.startedAt!!.toEpochMilli()).coerceAtLeast(0L)
+            } else {
+                null
+            }
+            val detail = (call.output + listOfNotNull(call.error)).joinToString("\n").ifBlank { null }
+            SessionTimelineEntry.ToolCall(
+                stableId = item.id,
+                tool = ToolExecutionUiModel(
+                    toolCallId = call.callID,
+                    toolName = normalizedName,
+                    status = uiStatus,
+                    startedElapsedMs = fallbackElapsedMs,
+                    fixedDurationMs = durationMs,
+                    latestStdoutLine = call.output.lastOrNull()?.lineSequence()?.lastOrNull() ?: call.error,
+                    detailOutput = detail,
+                ),
+            )
+        }
+        is OpenCodeTranscriptItem.Notice -> SessionTimelineEntry.AssistantMessage(
+            stableId = item.id,
+            text = item.text,
+        )
+        is OpenCodeTranscriptItem.Info -> SessionTimelineEntry.AssistantMessage(
+            stableId = item.id,
+            text = item.text,
+        )
+        is OpenCodeTranscriptItem.RunError -> SessionTimelineEntry.AssistantMessage(
+            stableId = item.id,
+            text = item.error.message,
+        )
+        is OpenCodeTranscriptItem.SendFailure -> SessionTimelineEntry.AssistantMessage(
+            stableId = item.id,
+            text = item.message,
+        )
+        is OpenCodeTranscriptItem.Reasoning,
+        is OpenCodeTranscriptItem.Compaction,
+        is OpenCodeTranscriptItem.ModelSwitch,
+        is OpenCodeTranscriptItem.RunRetry,
+        is OpenCodeTranscriptItem.Undone,
+        is OpenCodeTranscriptItem.UserFiles,
+        is OpenCodeTranscriptItem.UserImages,
+        -> null
+    }
 }

@@ -2,8 +2,10 @@ package ai.openvibe.android.feature.composer.openvibe
 
 import ai.opencode.core.dependencies.VoiceAvailability
 import ai.opencode.core.dependencies.dependency
+import ai.opencode.core.ui.OpenCodeFonts
 import ai.opencode.core.ui.OpenCodeTextStyles
 import ai.opencode.core.ui.OpenCodeTheme
+import androidx.compose.material3.LocalTextStyle
 import ai.opencode.server.model.OpenCodePermissionReply
 import ai.opencode.server.model.OpenCodePermissionRequest
 import ai.openvibe.android.core.time.MonotonicClock
@@ -115,16 +117,21 @@ fun PromptComposerDock(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Box(modifier = Modifier.weight(1f)) {
+                    val activeFontFamily = LocalTextStyle.current.fontFamily ?: OpenCodeFonts.system
                     if (textFieldState.text.isEmpty()) {
                         Text(
                             text = "Ask OpenVibe...",
-                            style = OpenCodeTextStyles.body.copy(textDirection = TextDirection.Content),
+                            style = OpenCodeTextStyles.body.copy(
+                                fontFamily = activeFontFamily,
+                                textDirection = TextDirection.Content,
+                            ),
                             color = colors.tertiaryText,
                         )
                     }
                     BasicTextField(
                         state = textFieldState,
                         textStyle = TextStyle(
+                            fontFamily = activeFontFamily,
                             fontSize = OpenCodeTextStyles.body.fontSize,
                             lineHeight = OpenCodeTextStyles.body.lineHeight,
                             color = colors.text,

@@ -30,8 +30,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import java.util.Locale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -138,6 +141,8 @@ fun InlinePermissionApprovalCard(
 ) {
     val colors = OpenCodeTheme.colors
     val denyFocusRequester = remember(request.id) { FocusRequester() }
+    val currentOnDecision by rememberUpdatedState(onDecision)
+    var autoRejectedFired by remember(request.id, askedAtElapsedMs) { mutableStateOf(false) }
     var remainingMs by remember(request.id, askedAtElapsedMs) {
         mutableLongStateOf((timeoutMs - (clock.elapsedRealtime() - askedAtElapsedMs)).coerceAtLeast(0L))
     }
@@ -150,10 +155,12 @@ fun InlinePermissionApprovalCard(
         while (true) {
             val left = (timeoutMs - (clock.elapsedRealtime() - askedAtElapsedMs).coerceAtLeast(0L)).coerceAtLeast(0L)
             remainingMs = left
-            if (left == 0L) {
-                onDecision(OpenCodePermissionReply.Reject)
+            if (left == 0L && !autoRejectedFired) {
+                autoRejectedFired = true
+                currentOnDecision(OpenCodePermissionReply.Reject)
                 break
             }
+            if (autoRejectedFired) break
             delay(1_000L)
         }
     }
@@ -187,12 +194,14 @@ fun InlinePermissionApprovalCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Text(
-                    text = "%02d:%02d".format(mm, ss),
-                    style = OpenCodeTextStyles.caption1.copy(fontFamily = OpenCodeFonts.jetbrainsMono),
-                    color = colors.secondaryText,
-                    modifier = Modifier.testTag("openvibe_permission_countdown_${request.id}"),
-                )
+                LtrCodeSubtree {
+                    Text(
+                        text = String.format(Locale.US, "%02d:%02d", mm, ss),
+                        style = OpenCodeTextStyles.caption1.copy(fontFamily = OpenCodeFonts.jetbrainsMono),
+                        color = colors.secondaryText,
+                        modifier = Modifier.testTag("openvibe_permission_countdown_${request.id}"),
+                    )
+                }
             }
 
             if (request.resources.isNotEmpty()) {

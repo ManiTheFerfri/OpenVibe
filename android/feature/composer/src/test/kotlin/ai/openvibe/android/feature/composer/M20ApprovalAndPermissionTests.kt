@@ -41,7 +41,7 @@ class M20ApprovalAndPermissionTests {
         val req = OpenCodePermissionRequest(
             id = "req_1",
             sessionID = "sess_m20",
-            action = "bash",
+            action = "shell",
             resources = listOf("npm test"),
         )
         val askedAt = fakeElapsedMs
@@ -100,6 +100,13 @@ class M20ApprovalAndPermissionTests {
             assertEquals("/api/session/sess_wire/permission/req_wire/reply", recorded.path)
             val body = recorded.body.readUtf8()
             assertTrue(body.contains("\"decision\":\"always\""))
+
+            val unexpectedIntent = Intent("ai.openvibe.android.UNKNOWN_ACTION")
+            val invalidRes = coordinator.handleNotificationAction(
+                server = OpenCodeServer(url = baseUrl, username = "opencode", password = "secret"),
+                intent = unexpectedIntent,
+            )
+            assertTrue("Unexpected action must fail cleanly", invalidRes.isFailure)
         } finally {
             server.shutdown()
         }
