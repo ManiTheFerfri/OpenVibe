@@ -1,8 +1,8 @@
 # Third-Party Licenses & Redistribution Inventory
 
-OpenVibe's original code is licensed under the [MIT License](LICENSE). This document inventories the major third-party runtimes, native binaries, assets, and libraries bundled with or linked into OpenVibe, along with their verified licenses and source locations.
+OpenVibe's original code is licensed under the [Apache License 2.0](LICENSE) (with an explicit patent grant). This document inventories the major third-party runtimes, native binaries, assets, and libraries bundled with or linked into OpenVibe, along with their verified licenses and source locations.
 
-> **Compliance Note:** This file is a human-readable inventory rather than a generated machine-readable SBOM (SPDX/CycloneDX JSON). For formal enterprise redistribution reviews, generate a release-time SBOM directly from Gradle dependency locks, `npm` metadata, and Debian package manifests.
+> **Automated SBOM:** Each official GitHub Release attaches a generated CycloneDX 1.5 JSON SBOM (`openvibe-<version>-sbom.cdx.json`) derived directly from `android/gradle/libs.versions.toml`, bundled `rootfs-*.meta` manifests, and `rootfs-builder/build_rootfs.sh`.
 
 ---
 

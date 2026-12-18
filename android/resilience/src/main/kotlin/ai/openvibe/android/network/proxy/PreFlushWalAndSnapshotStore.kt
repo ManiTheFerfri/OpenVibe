@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package ai.openvibe.android.network.proxy
 
 import ai.openvibe.android.core.io.AtomicFilePersistence

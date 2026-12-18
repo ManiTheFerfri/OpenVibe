@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package ai.openvibe.android.ui
 
 import ai.opencode.core.ui.LtrCodeSubtree
@@ -63,6 +64,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
+import androidx.webkit.WebViewCompat
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 sealed interface ChamberTarget {
@@ -157,6 +160,7 @@ fun WebScreen(
     var activeSlot by remember { mutableStateOf<PooledWebSlot?>(null) }
     var isAuthenticating by remember { mutableStateOf(false) }
     var pageReady by remember { mutableStateOf(false) }
+    var domMounted by remember { mutableStateOf(false) }
     var errorState by remember { mutableStateOf<String?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableStateOf(0) }
@@ -216,10 +220,14 @@ fun WebScreen(
                     reloadNonce > 0
                 if (needsReload) {
                     pageReady = false
+                    domMounted = false
+                    slot.webView.clearJsErrors()
                     slot.loadedUrl = url
                     slot.sessionFingerprint = endpointSessionKey
                     slot.isPageReady = false
                     slot.webView.loadUrl(url)
+                } else if (slot.isPageReady) {
+                    domMounted = true
                 }
             }
             is WebAuthOutcome.NeedsCredentials -> {
@@ -228,6 +236,38 @@ fun WebScreen(
             is WebAuthOutcome.Error -> {
                 errorState = authOutcome.message
             }
+        }
+    }
+
+    // Blank-DOM watchdog: never leave the user staring at a silent dark screen if #root fails to mount.
+    LaunchedEffect(activeSlot, pageReady, domMounted, errorState, reloadNonce) {
+        val slot = activeSlot ?: return@LaunchedEffect
+        if (!pageReady || domMounted || errorState != null) return@LaunchedEffect
+        val wv = slot.webView
+        var mounted = false
+        for (attempt in 0 until 60) { // up to ~18s after onPageFinished
+            wv.evaluateJavascript(
+                "(function(){var r=document.getElementById('root');if(r){return String(r.childElementCount);}return (document.body&&document.body.innerText&&document.body.innerText.trim().length>0)?'1':'-1';})()",
+            ) { res ->
+                val count = res?.trim()?.trim('"')?.toIntOrNull() ?: 0
+                if (count > 0) {
+                    mounted = true
+                    domMounted = true
+                }
+            }
+            delay(300L)
+            if (mounted || domMounted) return@LaunchedEffect
+        }
+        val webVer = runCatching { WebViewCompat.getCurrentWebViewPackage(context)?.versionName }.getOrNull() ?: "unknown"
+        val jsErr = wv.lastJsErrorSummary()
+        errorState = buildString {
+            append("OpenChamber UI loaded but did not finish rendering (#root empty).")
+            if (!jsErr.isNullOrBlank()) {
+                append("\nJS Error: ")
+                append(jsErr)
+            }
+            append("\nWebView: ")
+            append(webVer)
         }
     }
 
@@ -402,11 +442,13 @@ fun WebScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.strongText,
                                 )
-                                Text(
-                                    text = localState.message,
-                                    fontSize = 13.sp,
-                                    color = colors.danger,
-                                )
+                                LtrCodeSubtree {
+                                    Text(
+                                        text = localState.message,
+                                        fontSize = 13.sp,
+                                        color = colors.danger,
+                                    )
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(onClick = onRestartLocalEngine) { Text("Restart Engine") }
                                     OutlinedButton(onClick = onNavigateHome) { Text("Control Room") }
@@ -471,7 +513,7 @@ fun WebScreen(
                         }
                     }
                 }
-            } else if (isAuthenticating || !pageReady) {
+            } else if (isAuthenticating || !pageReady || !domMounted) {
                 Box(
                     modifier = Modifier.fillMaxSize().background(Color(0xD9131211)),
                     contentAlignment = Alignment.Center,
@@ -482,7 +524,11 @@ fun WebScreen(
                     ) {
                         CircularProgressIndicator()
                         Text(
-                            text = if (isAuthenticating) "Authenticating session..." else "Loading OpenChamber UI...",
+                            text = when {
+                                isAuthenticating -> "Authenticating session..."
+                                !pageReady -> "Loading OpenChamber UI..."
+                                else -> "Starting OpenChamber interface..."
+                            },
                             fontSize = 13.sp,
                             color = Color(0xFFA6ADBA),
                         )

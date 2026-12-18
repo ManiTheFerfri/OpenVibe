@@ -49,9 +49,9 @@ cd android
 
 ## Licensing & Contribution Governance (DCO)
 
-- **Inbound = Outbound License:** By submitting a pull request, patch, or other contribution to OpenVibe, you agree that your contribution is licensed under the repository's [MIT License](LICENSE).
+- **Inbound = Outbound License:** By submitting a pull request, patch, or other contribution to OpenVibe, you agree that your contribution is licensed under the repository's [Apache License 2.0](LICENSE) (including its explicit patent grant).
 - **Developer Certificate of Origin (DCO 1.1):** Please certify that you wrote or have the right to submit your changes by adding a `Signed-off-by:` trailer to commit messages (`git commit -s`), affirming the [Developer Certificate of Origin v1.1](https://developercertificate.org/).
 - **SPDX Headers for New Files:** Include an SPDX identifier header at the top of newly authored OpenVibe source files:
-  - Kotlin / Java / JS: `// SPDX-License-Identifier: MIT`
-  - Shell / Python: `# SPDX-License-Identifier: MIT` (on line 2, below the shebang)
+  - Kotlin / Java / JS: `// SPDX-License-Identifier: Apache-2.0`
+  - Shell / Python: `# SPDX-License-Identifier: Apache-2.0` (on line 2, below the shebang)
 - **Third-Party Code:** Do not introduce new bundled binaries or dependencies without documenting their license in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). See [TRADEMARKS.md](TRADEMARKS.md) for brand and fork naming guidelines.

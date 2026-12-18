@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package ai.openvibe.android.feature.drawer.tree
 
 import ai.opencode.core.ui.LtrCodeSubtree

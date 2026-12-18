@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package ai.openvibe.android.engine.service
 
 import ai.openvibe.android.engine.runtime.AgentTurnSubPhase

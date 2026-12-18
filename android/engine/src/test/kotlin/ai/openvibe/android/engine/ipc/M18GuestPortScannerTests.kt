@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package ai.openvibe.android.engine.ipc
 
 import kotlinx.coroutines.runBlocking

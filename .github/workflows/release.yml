@@ -258,7 +258,193 @@ jobs:
 
           openssl dgst -sha256 -sign /tmp/release_ecdsa_p256.pem -out dist/manifest.json.sig dist/manifest.json
           openssl dgst -sha256 -verify /tmp/release_ecdsa_p256_pub.pem -signature dist/manifest.json.sig dist/manifest.json
-          (cd dist && sha256sum "$ARM64_NAME" "$X64_NAME" manifest.json manifest.json.sig > SHA256SUMS.txt)
+
+          SBOM_NAME="openvibe-${VERSION_NAME}-sbom.cdx.json"
+          VERSION_NAME="$VERSION_NAME" VERSION_CODE="$VERSION_CODE" SBOM_OUT="dist/$SBOM_NAME" python3 - <<'PY'
+          import datetime
+          import json
+          import os
+          import re
+          import tomllib
+          import uuid
+          from pathlib import Path
+
+          version_name = os.environ["VERSION_NAME"]
+          version_code = os.environ["VERSION_CODE"]
+          sbom_out = Path(os.environ["SBOM_OUT"])
+
+          catalog = tomllib.loads(Path("android/gradle/libs.versions.toml").read_text(encoding="utf-8"))
+          versions = catalog.get("versions", {})
+          libraries = catalog.get("libraries", {})
+
+          def maven_license(group: str, artifact: str) -> str | None:
+              if group == "com.github.luben" and artifact == "zstd-jni":
+                  return "BSD-2-Clause"
+              if group == "ru.noties" and artifact == "jlatexmath-android":
+                  return "GPL-2.0-or-later WITH Classpath-exception-2.0"
+              if group == "org.robolectric":
+                  return "MIT"
+              if group == "junit" and artifact == "junit":
+                  return "EPL-1.0"
+              if group.startswith(("androidx.", "org.jetbrains.kotlinx", "org.jetbrains.kotlin", "com.android.", "com.squareup.okhttp3", "io.coil-kt.coil3", "com.google.zxing", "org.apache.commons", "io.getstream", "app.cash.turbine")):
+                  return "Apache-2.0"
+              return None
+
+          test_keys = {
+              "junit", "turbine", "robolectric", "android-all-api34", "android-all-api35",
+              "androidx-test-junit", "androidx-test-runner", "okhttp-mockwebserver",
+              "compose-ui-test-junit4", "compose-ui-test-manifest", "kotlinx-coroutines-test",
+          }
+          build_keys = {
+              "android-gradle-plugin", "kotlin-gradle-plugin",
+              "compose-compiler-gradle-plugin", "kotlin-serialization-gradle-plugin",
+          }
+
+          components = []
+          for key, spec in sorted(libraries.items()):
+              module = spec.get("module")
+              if not module or ":" not in module:
+                  continue
+              group, artifact = module.split(":", 1)
+              ver = spec.get("version")
+              ver_source = "explicit"
+              if not ver and "version.ref" in spec:
+                  ver = versions.get(spec["version.ref"])
+                  ver_source = f"version.ref:{spec['version.ref']}"
+              if not ver and group.startswith("androidx.compose."):
+                  ver = versions.get("composeBom")
+                  ver_source = "composeBom"
+              if not ver:
+                  ver = "unknown"
+              lic = maven_license(group, artifact)
+              comp = {
+                  "type": "library",
+                  "bom-ref": f"maven:{group}:{artifact}:{ver}",
+                  "group": group,
+                  "name": artifact,
+                  "version": str(ver),
+                  "purl": f"pkg:maven/{group}/{artifact}@{ver}",
+                  "scope": "optional" if key in (test_keys | build_keys) else "required",
+                  "properties": [
+                      {"name": "openvibe:source", "value": "android/gradle/libs.versions.toml"},
+                      {"name": "openvibe:category", "value": "test" if key in test_keys else ("build" if key in build_keys else "runtime")},
+                      {"name": "openvibe:version_source", "value": ver_source},
+                  ],
+              }
+              if lic:
+                  comp["licenses"] = [{"expression": lic}]
+              components.append(comp)
+
+          # Native & guest runtime components
+          arm64_meta = json.loads(Path("android/app/src/arm64/assets/runtime/rootfs-arm64-v8a.meta").read_text(encoding="utf-8"))
+          x64_meta = json.loads(Path("android/app/src/emulatorDev/assets/runtime/rootfs-x86_64.meta").read_text(encoding="utf-8"))
+
+          components.extend([
+              {
+                  "type": "application",
+                  "bom-ref": "native:termux-proot:5.1.107.105",
+                  "group": "termux",
+                  "name": "proot",
+                  "version": "5.1.107.105+commit.3135229",
+                  "purl": "pkg:github/termux/proot@3135229",
+                  "licenses": [{"expression": "GPL-2.0-or-later"}],
+                  "properties": [
+                      {"name": "openvibe:source", "value": "rootfs-builder/build_proot_ndk.py"},
+                      {"name": "openvibe:patches", "value": "rootfs-builder/native/proot-patches/"},
+                  ],
+              },
+              {
+                  "type": "library",
+                  "bom-ref": "native:samba-talloc:2.4.3",
+                  "group": "samba",
+                  "name": "talloc",
+                  "version": "2.4.3",
+                  "purl": "pkg:generic/talloc@2.4.3",
+                  "licenses": [{"expression": "LGPL-3.0-or-later"}],
+                  "properties": [{"name": "openvibe:source", "value": "rootfs-builder/build_proot_ndk.py"}],
+              },
+              {
+                  "type": "application",
+                  "bom-ref": f"guest:opencode:{arm64_meta['opencode_bundled_version']}",
+                  "group": "anomalyco",
+                  "name": "opencode",
+                  "version": arm64_meta["opencode_bundled_version"],
+                  "purl": f"pkg:github/anomalyco/opencode@v{arm64_meta['opencode_bundled_version']}",
+                  "licenses": [{"expression": "MIT"}],
+                  "properties": [{"name": "openvibe:source", "value": "rootfs-builder/build_rootfs.sh"}],
+              },
+              {
+                  "type": "application",
+                  "bom-ref": f"guest:nodejs:{arm64_meta['node_bundled_version']}",
+                  "group": "nodejs",
+                  "name": "node",
+                  "version": arm64_meta["node_bundled_version"],
+                  "purl": f"pkg:generic/node@v{arm64_meta['node_bundled_version']}",
+                  "licenses": [{"expression": "MIT"}],
+                  "properties": [{"name": "openvibe:source", "value": "rootfs-builder/build_rootfs.sh"}],
+              },
+              {
+                  "type": "library",
+                  "bom-ref": f"guest:openchamber-web:{arm64_meta['openchamber_bundled_version']}",
+                  "group": "@openchamber",
+                  "name": "web",
+                  "version": arm64_meta["openchamber_bundled_version"],
+                  "purl": f"pkg:npm/%40openchamber/web@{arm64_meta['openchamber_bundled_version']}",
+                  "licenses": [{"expression": "MIT"}],
+                  "properties": [
+                      {"name": "openvibe:source", "value": "rootfs-builder/build_rootfs.sh"},
+                      {"name": "openvibe:arm64_rootfs_sha256", "value": arm64_meta["compressed_sha256_hex"]},
+                      {"name": "openvibe:x86_64_rootfs_sha256", "value": x64_meta["compressed_sha256_hex"]},
+                  ],
+              },
+          ])
+
+          # Parse Debian trixie included package list from build_rootfs.sh
+          build_sh = Path("rootfs-builder/build_rootfs.sh").read_text(encoding="utf-8")
+          m = re.search(r'include_pkgs="([^"]+)"', build_sh)
+          if m:
+              for pkg in [p.strip() for p in m.group(1).split(",") if p.strip()]:
+                  components.append({
+                      "type": "library",
+                      "bom-ref": f"deb:debian:{pkg}@trixie",
+                      "group": "debian",
+                      "name": pkg,
+                      "version": "trixie",
+                      "purl": f"pkg:deb/debian/{pkg}?distro=debian-13",
+                      "properties": [
+                          {"name": "openvibe:source", "value": "rootfs-builder/build_rootfs.sh"},
+                          {"name": "openvibe:note", "value": "Pinned to Debian 13 (trixie) minbase suite at rootfs build time"},
+                      ],
+                  })
+
+          sbom = {
+              "bomFormat": "CycloneDX",
+              "specVersion": "1.5",
+              "serialNumber": f"urn:uuid:{uuid.uuid4()}",
+              "version": 1,
+              "metadata": {
+                  "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "component": {
+                      "type": "application",
+                      "bom-ref": f"openvibe-android:{version_name}",
+                      "group": "ai.openvibe",
+                      "name": "OpenVibe",
+                      "version": version_name,
+                      "licenses": [{"expression": "Apache-2.0"}],
+                      "properties": [
+                          {"name": "openvibe:version_code", "value": version_code},
+                          {"name": "openvibe:rootfs_schema_version", "value": str(arm64_meta["rootfs_schema_version"])},
+                      ],
+                  },
+              },
+              "components": components,
+          }
+          sbom_out.parent.mkdir(parents=True, exist_ok=True)
+          sbom_out.write_text(json.dumps(sbom, indent=2) + "\n", encoding="utf-8")
+          print(f"Wrote {sbom_out} with {len(components)} components")
+          PY
+
+          (cd dist && sha256sum "$ARM64_NAME" "$X64_NAME" "$SBOM_NAME" manifest.json manifest.json.sig > SHA256SUMS.txt)
           rm -f /tmp/release_ecdsa_p256.pem /tmp/release_ecdsa_p256_pub.pem /tmp/openvibe-release.jks
 
           cat > dist/release-notes.md <<EOF
@@ -270,12 +456,14 @@ jobs:
 
           > Note: 32-bit \`armeabi-v7a\` is unsupported because OpenCode v2.5.1 and Node.js v24 require 64-bit Linux environments.
 
-          ### Included Verification Assets
+          ### Included Verification & Compliance Assets
           - \`manifest.json\` & \`manifest.json.sig\` (Detached ECDSA P-256 update manifest)
+          - \`$SBOM_NAME\` (CycloneDX 1.5 JSON software bill of materials)
           - \`SHA256SUMS.txt\` (Artifact SHA-256 checksums)
           EOF
           echo "arm64_name=$ARM64_NAME" >> "$GITHUB_OUTPUT"
           echo "x64_name=$X64_NAME" >> "$GITHUB_OUTPUT"
+          echo "sbom_name=$SBOM_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Upload signed multi-ABI release assets to GitHub Releases
         uses: softprops/action-gh-release@v2
@@ -287,6 +475,7 @@ jobs:
           files: |
             dist/${{ steps.pkg.outputs.arm64_name }}
             dist/${{ steps.pkg.outputs.x64_name }}
+            dist/${{ steps.pkg.outputs.sbom_name }}
             dist/manifest.json
             dist/manifest.json.sig
             dist/SHA256SUMS.txt

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package ai.openvibe.android.core.security
 
 import ai.opencode.core.dependencies.AppContext

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package ai.openvibe.android.engine
 
 import ai.openvibe.android.core.preferences.ApiProfile
@@ -262,5 +263,72 @@ class OpenChamberServerManagerTests {
         manager.stop()
         assertEquals(OpenChamberServerState.Stopped, manager.state.value)
         assertEquals(Build.VERSION_CODES.BASE >= 0, true)
+    }
+
+    @Test
+    fun serverManagerClearsStaleLogsBetweenStartsAndExposesExitDetails() = runBlocking {
+        val root = tempDir.newFolder("logs-reset")
+        val nativeDir = File(root, "native").apply { mkdirs() }
+        File(nativeDir, "libproot.so").writeText("elf")
+        File(nativeDir, "libproot_loader.so").writeText("elf")
+        val filesRoot = File(root, "files").apply { mkdirs() }
+        File(filesRoot, "rootfs").mkdirs()
+
+        val cfg = GuestConfigSynthesizer { "[OPENVIBE-ANDROID-PROOT-CONSTITUTION-V3_3]\n" }
+            .synthesizeOpenCodeV2Config(
+                interceptorPort = 4097,
+                proxyToken = "tok123",
+                activeProfile = ApiProfile.ZEN_FREE_TIER,
+                activeModelId = "opencode/big-pickle",
+                enableExperimentalLsp = false,
+                guestConfigDir = File(filesRoot, "runtime/guest_config"),
+            )
+
+        val attemptCount = AtomicInteger(0)
+        val manager = OpenChamberServerManager(
+            filesDir = filesRoot,
+            specBuilder = OpenChamberLaunchSpecBuilder(
+                filesDir = filesRoot,
+                nativeLibraryDir = nativeDir,
+                kernelReleaseProvider = { "4.14.190-perf" },
+                primaryAbiProvider = { "arm64-v8a" },
+                procStatReadableProvider = { true },
+            ),
+            preferencesRepository = newPrefs("logs-reset"),
+            lifecycleRepository = EngineLifecycleRepository(),
+            processStarter = OpenChamberProcessStarter {
+                val attempt = attemptCount.incrementAndGet()
+                object : ManagedProcess {
+                    override val pidCompat: Int = 6000 + attempt
+                    override val isAlive: Boolean = false
+                    override val exitCodeOrNull: Int = 42
+                    override fun readOutputLines(onLine: (String) -> Unit): Thread =
+                        Thread {
+                            if (attempt == 1) onLine("STALE_RUN_ONE_MARKER") else onLine("FRESH_RUN_TWO_MARKER")
+                        }.apply {
+                            start()
+                            join(1_000L)
+                        }
+                    override fun destroyTree(scanner: ProotProcessScanner?) = Unit
+                }
+            },
+            healthProber = object : OpenChamberHealthProber {
+                override fun probeHealth(port: Int): OpenChamberHealthStatus? = null
+                override fun lastDiagnostic(): String = "SocketTimeoutException: read timed out"
+            },
+            portAllocator = { 14556 },
+        )
+
+        val req = OpenChamberStartConfig(
+            synthesizedConfig = cfg,
+            workspaceGuestDir = "/storage/emulated/0/OpenVibe/projects",
+            workspaceHostDir = "/storage/emulated/0/OpenVibe/projects",
+        )
+        val firstErr = manager.startOrReuse(req).exceptionOrNull()?.message.orEmpty()
+        assertTrue(firstErr.contains("STALE_RUN_ONE_MARKER"))
+
+        val secondErr = manager.startOrReuse(req).exceptionOrNull()?.message.orEmpty()
+        assertTrue(secondErr.contains("FRESH_RUN_TWO_MARKER"))
+        assertFalse("Expected stale logs from prior attempt to be cleared", secondErr.contains("STALE_RUN_ONE_MARKER"))
     }
 }

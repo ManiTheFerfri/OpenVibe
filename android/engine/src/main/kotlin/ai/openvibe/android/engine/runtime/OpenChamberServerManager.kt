@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package ai.openvibe.android.engine.runtime
 
 import ai.openvibe.android.core.io.AtomicFilePersistence
@@ -109,6 +110,7 @@ fun interface OpenChamberProcessStarter {
 
 fun interface OpenChamberHealthProber {
     fun probeHealth(port: Int): OpenChamberHealthStatus?
+    fun lastDiagnostic(): String? = null
 }
 
 object DefaultOpenChamberProcessStarter : OpenChamberProcessStarter {
@@ -125,22 +127,32 @@ object DefaultOpenChamberProcessStarter : OpenChamberProcessStarter {
 object LoopbackOpenChamberHealthProber : OpenChamberHealthProber {
     private val json = Json { ignoreUnknownKeys = true }
 
+    @Volatile
+    private var lastDiag: String? = null
+
+    override fun lastDiagnostic(): String? = lastDiag
+
     override fun probeHealth(port: Int): OpenChamberHealthStatus? = try {
         val conn = (URL("http://127.0.0.1:$port/health").openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 400
-            readTimeout = 800
+            connectTimeout = 2_000
+            readTimeout = 5_000
             instanceFollowRedirects = false
             useCaches = false
         }
         try {
-            if (conn.responseCode !in 200..299) return null
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                lastDiag = "HTTP $code"
+                return null
+            }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val obj = json.parseToJsonElement(body).jsonObject
             val status = obj["status"]?.jsonPrimitive?.content ?: ""
             val ready = obj["isOpenCodeReady"]?.jsonPrimitive?.booleanOrNull ?: false
             val ver = obj["openchamberVersion"]?.jsonPrimitive?.content ?: ""
             val serverId = obj["serverId"]?.jsonPrimitive?.content ?: ""
+            lastDiag = if (status.equals("ok", ignoreCase = true)) null else "status='$status'"
             OpenChamberHealthStatus(
                 statusOk = status.equals("ok", ignoreCase = true),
                 isOpenCodeReady = ready,
@@ -150,7 +162,8 @@ object LoopbackOpenChamberHealthProber : OpenChamberHealthProber {
         } finally {
             conn.disconnect()
         }
-    } catch (_: Throwable) {
+    } catch (err: Throwable) {
+        lastDiag = "${err.javaClass.simpleName}: ${err.message?.take(100).orEmpty()}"
         null
     }
 }
@@ -237,6 +250,7 @@ class OpenChamberServerManager(
 
     private suspend fun startLocked(config: OpenChamberStartConfig): Result<OpenChamberServerState.Running> {
         stopLocked()
+        synchronized(recentLogs) { recentLogs.clear() }
         explicitStopRequested = false
         _state.value = OpenChamberServerState.Starting(
             stage = "Starting OpenChamber & OpenCode engine...",
@@ -296,7 +310,7 @@ class OpenChamberServerManager(
                 }
             }
 
-            // Poll /health every 120ms for snappy UI open
+            // Poll /health every 180ms for snappy UI open
             val deadlineMs = System.currentTimeMillis() + STARTUP_HEALTH_TIMEOUT_MS
             var hitSigsys = false
             var healthyStatus: OpenChamberHealthStatus? = null
@@ -362,8 +376,11 @@ class OpenChamberServerManager(
                 continue
             }
             if (lastError == null) {
-                val tail = logsSnapshot(25).joinToString(" | ").takeLast(280)
-                lastError = IllegalStateException("Timed out waiting for OpenChamber /health on 127.0.0.1:$port. Logs: $tail")
+                val tail = logsSnapshot(25).joinToString(" | ").takeLast(360)
+                val probeNote = healthProber.lastDiagnostic()?.let { " (last probe: $it)" }.orEmpty()
+                lastError = IllegalStateException(
+                    "Timed out waiting for OpenChamber /health on 127.0.0.1:$port$probeNote. Logs: $tail",
+                )
             }
             break
         }
@@ -509,8 +526,8 @@ class OpenChamberServerManager(
     }
 
     companion object {
-        private const val STARTUP_HEALTH_TIMEOUT_MS = 25_000L
-        private const val HEALTH_POLL_INTERVAL_MS = 120L
+        private const val STARTUP_HEALTH_TIMEOUT_MS = 90_000L
+        private const val HEALTH_POLL_INTERVAL_MS = 180L
         private const val BACKGROUND_HEALTH_INTERVAL_MS = 2_500L
         private const val MAX_LOG_LINES = 300
         private const val DESKTOP_NOTIFY_MARKER = "[OpenChamberDesktopNotify]"

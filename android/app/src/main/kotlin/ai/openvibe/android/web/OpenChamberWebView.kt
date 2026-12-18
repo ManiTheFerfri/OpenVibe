@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package ai.openvibe.android.web
 
 import android.annotation.SuppressLint
@@ -12,6 +13,7 @@ import android.util.Base64
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -33,6 +35,7 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URI
 import java.util.concurrent.Executors
@@ -59,6 +62,21 @@ class OpenChamberWebView(
 ) : WebView(context) {
 
     private val pasteExecutor = Executors.newSingleThreadExecutor()
+    private val localAssetsDir: File by lazy {
+        File(context.filesDir, "openvibe/rootfs/usr/local/lib/node_modules/@openchamber/web/dist/assets")
+    }
+    private val localAssetsCanonicalPrefix: String? by lazy {
+        runCatching { localAssetsDir.canonicalPath + File.separator }.getOrNull()
+    }
+    private val recentJsErrors = ArrayDeque<String>(MAX_JS_ERRORS)
+
+    fun lastJsErrorSummary(): String? = synchronized(recentJsErrors) {
+        recentJsErrors.takeLast(3).joinToString(" | ").takeIf { it.isNotBlank() }
+    }
+
+    fun clearJsErrors() {
+        synchronized(recentJsErrors) { recentJsErrors.clear() }
+    }
 
     init {
         setBackgroundColor(DEFAULT_DARK_BG)
@@ -115,6 +133,18 @@ class OpenChamberWebView(
                 onRequestFileChooser(filePathCallback, fileChooserParams)
                 return true
             }
+
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    val src = consoleMessage.sourceId()?.substringAfterLast('/').orEmpty()
+                    val entry = "$src:${consoleMessage.lineNumber()} ${consoleMessage.message().orEmpty().take(180)}"
+                    synchronized(recentJsErrors) {
+                        if (recentJsErrors.size >= MAX_JS_ERRORS) recentJsErrors.removeFirst()
+                        recentJsErrors.addLast(entry)
+                    }
+                }
+                return super.onConsoleMessage(consoleMessage)
+            }
         }
 
         webViewClient = object : WebViewClient() {
@@ -125,7 +155,8 @@ class OpenChamberWebView(
                 val reqUri = request?.url ?: return super.shouldInterceptRequest(view, request)
                 val host = reqUri.host?.lowercase().orEmpty()
                 val isLoopback = host == "127.0.0.1" || host == "localhost" || host == "::1"
-                if (isLoopback && reqUri.path == "/api/openchamber/update-check") {
+                val path = reqUri.path.orEmpty()
+                if (isLoopback && path == "/api/openchamber/update-check") {
                     val jsonBytes = """{"available":false,"upToDate":true}""".toByteArray(Charsets.UTF_8)
                     return WebResourceResponse(
                         "application/json",
@@ -135,6 +166,11 @@ class OpenChamberWebView(
                         mapOf("Cache-Control" to "no-store"),
                         ByteArrayInputStream(jsonBytes),
                     )
+                }
+                // Serve content-hashed OpenChamber Vite /assets/* directly from host disk to bypass ~80 PRoot ptrace HTTP round-trips.
+                if (isLoopback && targetKey == "local" && path.startsWith("/assets/")) {
+                    val served = tryServeLocalStaticAsset(path.removePrefix("/assets/"))
+                    if (served != null) return served
                 }
                 return super.shouldInterceptRequest(view, request)
             }
@@ -181,11 +217,57 @@ class OpenChamberWebView(
                 }
             }
 
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?,
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
+                    val status = errorResponse?.statusCode ?: 0
+                    val reason = errorResponse?.reasonPhrase?.ifBlank { null } ?: "HTTP error"
+                    onLoadFailure("OpenChamber UI returned HTTP $status ($reason).")
+                }
+            }
+
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 onRenderGone(targetKey)
                 return true
             }
         }
+    }
+
+    private fun tryServeLocalStaticAsset(relPath: String): WebResourceResponse? {
+        if (relPath.isBlank() || relPath.contains("..") || relPath.contains('\\')) return null
+        val prefix = localAssetsCanonicalPrefix ?: return null
+        val candidate = File(localAssetsDir, relPath)
+        val canonical = runCatching { candidate.canonicalPath }.getOrNull() ?: return null
+        if (!canonical.startsWith(prefix) || !candidate.isFile) return null
+        val ext = candidate.extension.lowercase()
+        val mime = when (ext) {
+            "js", "mjs" -> "application/javascript"
+            "css" -> "text/css"
+            "json" -> "application/json"
+            "svg" -> "image/svg+xml"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "woff2" -> "font/woff2"
+            "woff" -> "font/woff"
+            "ttf" -> "font/ttf"
+            "wasm" -> "application/wasm"
+            else -> return null
+        }
+        val stream = runCatching { FileInputStream(candidate) }.getOrNull() ?: return null
+        val encoding = if (ext in setOf("js", "mjs", "css", "json", "svg")) "utf-8" else null
+        return WebResourceResponse(
+            mime,
+            encoding,
+            200,
+            "OK",
+            mapOf("Cache-Control" to "public, max-age=31536000, immutable"),
+            stream,
+        )
     }
 
     fun updateAllowedOrigin(baseUrl: String) {
@@ -280,6 +362,7 @@ class OpenChamberWebView(
     companion object {
         private val DEFAULT_DARK_BG = Color.parseColor("#131211")
         private const val MAX_PASTE_IMAGE_BYTES = 12 * 1024 * 1024
+        private const val MAX_JS_ERRORS = 15
         private val SUPPORTED_PASTE_MIMES = arrayOf(
             "image/png",
             "image/jpeg",
