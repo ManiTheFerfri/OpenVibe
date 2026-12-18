@@ -39,7 +39,57 @@ FORBIDDEN_GUEST_BINARIES = [
 ]
 
 ALLOWED_PROOT_DT_NEEDED = {"libc.so", "libdl.so"}
-ARM_LSE_RE = re.compile(r"\b(ldadd|swp|cas|stadd|stclr|stset|ldclr|ldset)\w*\b")
+# Match ARMv8.1 LSE atomic mnemonics strictly in the llvm-objdump instruction mnemonic column
+# (e.g. "    1a24: 78200020     ldadd   w0, w0, [x1]") so symbol names/comments cannot false-positive.
+ARM_LSE_MNEMONIC_RE = re.compile(
+    r"^\s*[0-9a-fA-F]+:\s+[0-9a-fA-F]{8}\s+"
+    r"(ldadd|ldclr|ldeor|ldset|ldsmax|ldsmin|ldumax|ldumin|"
+    r"stadd|stclr|steor|stset|stsmax|stsmin|stumax|stumin|"
+    r"swp|cas|ldapr)(?:a|l|al|b|h|ab|ah|lb|lh|alb|alh|p|pa|pl|pal)?\b"
+)
+SHA256_CHUNK_SIZE = 1024 * 1024
+
+
+def read_pinned_openchamber_version() -> str:
+    build_sh = Path(__file__).resolve().parent / "build_rootfs.sh"
+    if not build_sh.is_file():
+        raise FileNotFoundError(f"Expected {build_sh} to parse OPENCHAMBER_VERSION")
+    text = build_sh.read_text(encoding="utf-8")
+    match = re.search(r'^OPENCHAMBER_VERSION="([^"]+)"', text, re.MULTILINE)
+    if not match:
+        raise RuntimeError(f"Could not parse OPENCHAMBER_VERSION from {build_sh}")
+    return match.group(1)
+
+
+def sha256_file_hex(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fp:
+        while True:
+            chunk = fp.read(SHA256_CHUNK_SIZE)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def find_tar_exe() -> str:
+    on_path = shutil.which("tar")
+    if on_path:
+        return on_path
+    if os.name == "nt":
+        win_tar = Path(r"C:\Windows\System32\tar.exe")
+        if win_tar.is_file():
+            return str(win_tar)
+    raise FileNotFoundError("Could not locate 'tar' executable on PATH.")
+
+
+def find_lse_instructions(disasm: str) -> list[str]:
+    hits: list[str] = []
+    for line in disasm.splitlines():
+        m = ARM_LSE_MNEMONIC_RE.match(line)
+        if m:
+            hits.append(line.strip())
+    return hits
 
 
 def find_ndk_tool(name: str) -> str:
@@ -143,17 +193,17 @@ def check_apk(apk_path: Path, llvm_readelf: str, llvm_objdump: str, tmp_root: Pa
                     )
             if "arm64-v8a" in entry and ("libproot.so" in entry or "libproot_loader.so" in entry):
                 disasm = subprocess.check_output([llvm_objdump, "-d", str(extracted)], text=True)
-                lse_hits = ARM_LSE_RE.findall(disasm)
+                lse_hits = find_lse_instructions(disasm)
                 if lse_hits:
                     raise AssertionError(
-                        f"Unguarded ARMv8.1 LSE instructions found in {apk_path.name}:{entry}: {sorted(set(lse_hits))[:10]}"
+                        f"Unguarded ARMv8.1 LSE instructions found in {apk_path.name}:{entry}: {lse_hits[:10]}"
                     )
     print(f"[APK OK] {apk_path.name}: verified {checked} native .so ELF libraries")
     return checked
 
 
 def extract_tar_zst(tar_zst: Path, dest_dir: Path) -> None:
-    tar_exe = r"C:\Windows\System32\tar.exe" if os.name == "nt" else (shutil.which("tar") or "tar")
+    tar_exe = find_tar_exe()
     dest_dir.mkdir(parents=True, exist_ok=True)
     # Exclude special device nodes/symlinks that require CAP_MKNOD or admin extract while keeping all real files
     cmd = [tar_exe, "--exclude=./dev/*", "--exclude=dev/*", "-xf", str(tar_zst), "-C", str(dest_dir)]
@@ -167,7 +217,7 @@ def extract_tar_zst(tar_zst: Path, dest_dir: Path) -> None:
 
 
 def list_tar_entries(tar_zst: Path) -> list[str]:
-    tar_exe = r"C:\Windows\System32\tar.exe" if os.name == "nt" else (shutil.which("tar") or "tar")
+    tar_exe = find_tar_exe()
     out = subprocess.check_output(
         [tar_exe, "-tf", str(tar_zst)],
         encoding="utf-8",
@@ -177,7 +227,7 @@ def list_tar_entries(tar_zst: Path) -> list[str]:
     return [line.removeprefix("./") for line in out.splitlines()]
 
 
-def check_rootfs(tar_zst: Path, abi: str, llvm_readelf: str, tmp_root: Path) -> int:
+def check_rootfs(tar_zst: Path, abi: str, llvm_readelf: str, tmp_root: Path, expected_openchamber_version: str) -> int:
     meta_path = tar_zst.with_suffix("").with_suffix(".meta")
     if not meta_path.is_file():
         raise AssertionError(f"Missing sibling metadata file for {tar_zst.name}: {meta_path}")
@@ -186,11 +236,12 @@ def check_rootfs(tar_zst: Path, abi: str, llvm_readelf: str, tmp_root: Path) -> 
         raise AssertionError(
             f"{meta_path.name}: expected rootfs_schema_version=2, got {meta.get('rootfs_schema_version')}"
         )
-    if meta.get("openchamber_bundled_version") != "2.10.2":
+    if meta.get("openchamber_bundled_version") != expected_openchamber_version:
         raise AssertionError(
-            f"{meta_path.name}: expected openchamber_bundled_version='2.10.2', got {meta.get('openchamber_bundled_version')}"
+            f"{meta_path.name}: expected openchamber_bundled_version={expected_openchamber_version!r}, "
+            f"got {meta.get('openchamber_bundled_version')!r}"
         )
-    actual_sha = hashlib.sha256(tar_zst.read_bytes()).hexdigest()
+    actual_sha = sha256_file_hex(tar_zst)
     if meta.get("compressed_sha256_hex") != actual_sha:
         raise AssertionError(
             f"{meta_path.name} compressed_sha256_hex={meta.get('compressed_sha256_hex')} "
@@ -285,12 +336,13 @@ def main() -> int:
         arm64_zst = arm64_matches[0] if arm64_matches else (rootfs_dir / "rootfs-arm64-v8a.tar.zst")
         x64_zst = x64_matches[0] if x64_matches else (rootfs_dir / "rootfs-x86_64.tar.zst")
 
+        expected_openchamber_version = read_pinned_openchamber_version()
         if args.require_arm64_rootfs and not arm64_zst.is_file():
             raise FileNotFoundError(f"Required arm64 rootfs missing under {rootfs_dir}")
         if arm64_zst.is_file():
-            check_rootfs(arm64_zst, "arm64-v8a", llvm_readelf, tmp_root)
+            check_rootfs(arm64_zst, "arm64-v8a", llvm_readelf, tmp_root, expected_openchamber_version)
         if x64_zst.is_file():
-            check_rootfs(x64_zst, "x86_64", llvm_readelf, tmp_root)
+            check_rootfs(x64_zst, "x86_64", llvm_readelf, tmp_root, expected_openchamber_version)
 
         # DOC-01 sanity checks on guardrails asset
         rules_md = Path(args.guardrails) if args.guardrails else (rootfs_dir.parent / "guardrails" / "OPENVIBE_RUNTIME_RULES.md")

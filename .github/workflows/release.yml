@@ -4,10 +4,6 @@ on:
   push:
     tags:
       - 'v*'
-    branches:
-      - main
-    paths:
-      - 'android/gradle.properties'
   workflow_dispatch:
     inputs:
       channel:
@@ -27,37 +23,105 @@ on:
         options:
           - NONE_APK_ONLY
           - FULL_ROOTFS_PRESERVE_USER_DATA
+      key_id:
+        description: Update manifest signing key ID
+        required: false
+        default: openvibe-release-ecdsa-p256-v1
+        type: string
+      allow_key_rotation:
+        description: Allow ECDSA pubkey that differs from default committed in android/app/build.gradle.kts
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   check-release-gate:
     name: Check Release Triggers & Secrets
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       should_release: ${{ steps.gate.outputs.should_release }}
       channel: ${{ steps.gate.outputs.channel }}
       tag: ${{ steps.gate.outputs.tag }}
       version_code: ${{ steps.gate.outputs.version_code }}
       version_name: ${{ steps.gate.outputs.version_name }}
+      migration_mode: ${{ steps.gate.outputs.migration_mode }}
+      key_id: ${{ steps.gate.outputs.key_id }}
+      allow_key_rotation: ${{ steps.gate.outputs.allow_key_rotation }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Evaluate release readiness
         id: gate
         env:
-          GH_TOKEN: ${{ github.token }}
           HAS_ECDSA: ${{ secrets.OPENVIBE_RELEASE_ECDSA_P256_PRIVKEY != '' }}
           HAS_KEYSTORE: ${{ secrets.OPENVIBE_KEYSTORE_BASE64 != '' }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+          INPUT_MIGRATION_MODE: ${{ github.event.inputs.rootfs_migration_mode }}
+          INPUT_KEY_ID: ${{ github.event.inputs.key_id }}
+          INPUT_ALLOW_KEY_ROTATION: ${{ github.event.inputs.allow_key_rotation }}
         run: |
           set -euo pipefail
           PROP_CODE=$(awk -F= '/^OPENVIBE_VERSION_CODE=/{print $2}' android/gradle.properties | tr -d '[:space:]')
           PROP_NAME=$(awk -F= '/^OPENVIBE_VERSION_NAME=/{print $2}' android/gradle.properties | tr -d '[:space:]')
-          CHANNEL="${{ github.event.inputs.channel || 'stable' }}"
+
+          if [[ ! "$PROP_CODE" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: Invalid OPENVIBE_VERSION_CODE in android/gradle.properties: '$PROP_CODE'" >&2
+            exit 1
+          fi
+          if [[ ! "$PROP_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: Invalid OPENVIBE_VERSION_NAME in android/gradle.properties: '$PROP_NAME'" >&2
+            exit 1
+          fi
+
+          CHANNEL="${INPUT_CHANNEL:-stable}"
+          case "$CHANNEL" in
+            stable|beta|nightly) ;;
+            *)
+              echo "ERROR: Invalid release channel: '$CHANNEL'" >&2
+              exit 1
+              ;;
+          esac
+
+          MIGRATION_MODE="${INPUT_MIGRATION_MODE:-FULL_ROOTFS_PRESERVE_USER_DATA}"
+          case "$MIGRATION_MODE" in
+            NONE_APK_ONLY|FULL_ROOTFS_PRESERVE_USER_DATA) ;;
+            *)
+              echo "ERROR: Invalid rootfs_migration_mode: '$MIGRATION_MODE'" >&2
+              exit 1
+              ;;
+          esac
+
+          KEY_ID="${INPUT_KEY_ID:-openvibe-release-ecdsa-p256-v1}"
+          if [[ ! "$KEY_ID" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "ERROR: Invalid key_id: '$KEY_ID'" >&2
+            exit 1
+          fi
+
+          ALLOW_KEY_ROTATION="${INPUT_ALLOW_KEY_ROTATION:-false}"
+          if [ "$ALLOW_KEY_ROTATION" != "true" ]; then
+            ALLOW_KEY_ROTATION="false"
+          fi
+
+          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             TAG="${GITHUB_REF_NAME}"
+            if [[ ! "$TAG" =~ $TAG_REGEX ]]; then
+              echo "ERROR: Release tag '$TAG' does not match required pattern $TAG_REGEX" >&2
+              exit 1
+            fi
+            if [ "$TAG" != "v${PROP_NAME}" ]; then
+              echo "ERROR: Release tag '$TAG' does not match android/gradle.properties OPENVIBE_VERSION_NAME ('v${PROP_NAME}')." >&2
+              exit 1
+            fi
             VERSION_NAME="${TAG#v}"
           elif [ "$CHANNEL" = "beta" ] && [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             TAG="beta-latest"
@@ -67,48 +131,47 @@ jobs:
             VERSION_NAME="$PROP_NAME"
           else
             TAG="v${PROP_NAME}"
+            if [[ ! "$TAG" =~ $TAG_REGEX ]]; then
+              echo "ERROR: Derived tag '$TAG' does not match required pattern $TAG_REGEX" >&2
+              exit 1
+            fi
             VERSION_NAME="$PROP_NAME"
           fi
 
           if [ "$HAS_ECDSA" != "true" ] || [ "$HAS_KEYSTORE" != "true" ]; then
-            if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_TYPE}" = "branch" ]; then
-              echo "Skipping automatic main release because signing secrets (OPENVIBE_RELEASE_ECDSA_P256_PRIVKEY / OPENVIBE_KEYSTORE_BASE64) are not yet configured."
-              echo "should_release=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
             echo "ERROR: OPENVIBE_RELEASE_ECDSA_P256_PRIVKEY and OPENVIBE_KEYSTORE_BASE64 secrets are required for releases." >&2
             exit 1
           fi
 
-          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_TYPE}" = "branch" ]; then
-            if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-              echo "Release $TAG already exists; skipping duplicate automatic release."
-              echo "should_release=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-
-          echo "should_release=true" >> "$GITHUB_OUTPUT"
-          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version_code=$PROP_CODE" >> "$GITHUB_OUTPUT"
-          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          {
+            echo "should_release=true"
+            echo "channel=$CHANNEL"
+            echo "tag=$TAG"
+            echo "version_code=$PROP_CODE"
+            echo "version_name=$VERSION_NAME"
+            echo "migration_mode=$MIGRATION_MODE"
+            echo "key_id=$KEY_ID"
+            echo "allow_key_rotation=$ALLOW_KEY_ROTATION"
+          } >> "$GITHUB_OUTPUT"
 
   build-and-release:
     needs: check-release-gate
     if: needs.check-release-gate.outputs.should_release == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Set up Node.js 24 & JDK 17
-        uses: actions/setup-node@v4
+      - name: Set up Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
 
-      - uses: actions/setup-java@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: '17'
@@ -120,20 +183,22 @@ jobs:
 
       - name: Accept Android SDK licenses
         run: |
-          SDKM=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1)
+          SDKM=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1 || true)
           if [ -n "$SDKM" ]; then
             yes | "$SDKM" --licenses >/dev/null 2>&1 || true
           fi
 
       - name: Restore cached rootfs archives
         id: rootfs-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             android/app/src/arm64/assets/runtime/rootfs-arm64-v8a.tar.zst
             android/app/src/arm64/assets/runtime/rootfs-arm64-v8a.meta
+            android/app/src/arm64/assets/runtime/rootfs-arm64-v8a.packages
             android/app/src/emulatorDev/assets/runtime/rootfs-x86_64.tar.zst
             android/app/src/emulatorDev/assets/runtime/rootfs-x86_64.meta
+            android/app/src/emulatorDev/assets/runtime/rootfs-x86_64.packages
           key: rootfs-v2-${{ hashFiles('rootfs-builder/**') }}
 
       - name: Build bundled Debian rootfs archives (arm64-v8a & x86_64)
@@ -143,67 +208,176 @@ jobs:
           sudo env "PATH=$PATH" OPENVIBE_ROOTFS_CACHE=/tmp/rootfs-cache ./rootfs-builder/build_rootfs.sh all
           sudo chown -R "$USER:$USER" android/app/src/arm64/assets/runtime android/app/src/emulatorDev/assets/runtime
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Verify rootfs archive SHA-256 matches metadata
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
 
-      - name: Prepare signing keys & build environment
+          pairs = [
+              (
+                  Path("android/app/src/arm64/assets/runtime/rootfs-arm64-v8a.tar.zst"),
+                  Path("android/app/src/arm64/assets/runtime/rootfs-arm64-v8a.meta"),
+              ),
+              (
+                  Path("android/app/src/emulatorDev/assets/runtime/rootfs-x86_64.tar.zst"),
+                  Path("android/app/src/emulatorDev/assets/runtime/rootfs-x86_64.meta"),
+              ),
+          ]
+          for zst, meta_path in pairs:
+              if not zst.is_file() or not meta_path.is_file():
+                  raise SystemExit(f"ERROR: Missing rootfs asset or meta: {zst} / {meta_path}")
+              meta = json.loads(meta_path.read_text(encoding="utf-8"))
+              h = hashlib.sha256()
+              with open(zst, "rb") as fp:
+                  for chunk in iter(lambda: fp.read(1024 * 1024), b""):
+                      h.update(chunk)
+              actual = h.hexdigest()
+              expected = meta.get("compressed_sha256_hex")
+              if actual != expected:
+                  raise SystemExit(f"ERROR: Rootfs SHA-256 mismatch for {zst}: expected {expected}, got {actual}")
+              print(f"[ROOTFS SHA-256 OK] {zst.name}: {actual}")
+          PY
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+
+      - name: Prepare signing keys & verify committed pubkey pin
+        id: keys
         env:
           RELEASE_ECDSA_PRIVKEY: ${{ secrets.OPENVIBE_RELEASE_ECDSA_P256_PRIVKEY }}
           KEYSTORE_B64: ${{ secrets.OPENVIBE_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.OPENVIBE_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.OPENVIBE_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.OPENVIBE_KEY_PASSWORD }}
+          ALLOW_KEY_ROTATION: ${{ needs.check-release-gate.outputs.allow_key_rotation }}
         run: |
           set -euo pipefail
           printf '%s\n' "$RELEASE_ECDSA_PRIVKEY" > /tmp/release_ecdsa_p256.pem
           chmod 600 /tmp/release_ecdsa_p256.pem
           openssl ec -in /tmp/release_ecdsa_p256.pem -pubout -out /tmp/release_ecdsa_p256_pub.pem
           PUBKEY_B64=$(openssl ec -pubin -in /tmp/release_ecdsa_p256_pub.pem -outform DER | base64 -w0)
-          echo "OPENVIBE_UPDATE_PUBKEY_B64=$PUBKEY_B64" >> "$GITHUB_ENV"
+
+          if [[ ! "$PUBKEY_B64" =~ ^[A-Za-z0-9+/=]+$ ]]; then
+            echo "ERROR: Derived ECDSA public key is not valid Base64." >&2
+            exit 1
+          fi
+
+          COMMITTED_PUBKEY=$(python3 - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path("android/app/build.gradle.kts").read_text(encoding="utf-8")
+          m = re.search(r'OPENVIBE_UPDATE_PUBKEY_B64"\)\.orNull\s*\?:\s*"([A-Za-z0-9+/=]+)"', text)
+          if not m:
+              raise SystemExit("ERROR: Could not parse committed OPENVIBE_UPDATE_PUBKEY_B64 default from android/app/build.gradle.kts")
+          print(m.group(1))
+          PY
+          )
+
+          if [ "$PUBKEY_B64" != "$COMMITTED_PUBKEY" ] && [ "$ALLOW_KEY_ROTATION" != "true" ]; then
+            echo "ERROR: Derived ECDSA pubkey does not match committed OPENVIBE_UPDATE_PUBKEY_B64 default in android/app/build.gradle.kts. Pass allow_key_rotation=true via workflow_dispatch for intentional rotation." >&2
+            exit 1
+          fi
 
           printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > /tmp/openvibe-release.jks
           chmod 600 /tmp/openvibe-release.jks
-          echo "OPENVIBE_KEYSTORE_PATH=/tmp/openvibe-release.jks" >> "$GITHUB_ENV"
-          echo "OPENVIBE_KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
-          echo "OPENVIBE_KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
-          echo "OPENVIBE_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+          echo "pubkey_b64=$PUBKEY_B64" >> "$GITHUB_OUTPUT"
 
-      - name: Build & verify arm64-v8a + x86_64 release APKs and 16-KB ELF alignment
+      - name: Run unit tests, lint, build release APKs & verify 16-KB ELF alignment
         working-directory: android
         env:
           OC_VERSION_CODE: ${{ needs.check-release-gate.outputs.version_code }}
           OC_VERSION_NAME: ${{ needs.check-release-gate.outputs.version_name }}
+          OPENVIBE_UPDATE_PUBKEY_B64: ${{ steps.keys.outputs.pubkey_b64 }}
+          OPENVIBE_KEYSTORE_PATH: /tmp/openvibe-release.jks
+          OPENVIBE_KEYSTORE_PASSWORD: ${{ secrets.OPENVIBE_KEYSTORE_PASSWORD }}
+          OPENVIBE_KEY_ALIAS: ${{ secrets.OPENVIBE_KEY_ALIAS }}
+          OPENVIBE_KEY_PASSWORD: ${{ secrets.OPENVIBE_KEY_PASSWORD || secrets.OPENVIBE_KEYSTORE_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew \
+            :verifyNoDeclaredStubs \
+            :core:testDebugUnitTest \
+            :workspace:testDebugUnitTest \
+            :engine:testDebugUnitTest \
+            :resilience:testDebugUnitTest \
+            :recovery:testDebugUnitTest \
+            :updater:testDebugUnitTest \
+            :app:testEmulatorDevDebugUnitTest \
+            :app:lintEmulatorDevDebug \
+            :app:lintArm64Release \
             :app:assembleArm64Release \
             :app:assembleEmulatorDevRelease \
             :app:assembleEmulatorDevDebug \
             :app:verify16KbElfAlignment \
-            :app:lintArm64Release \
             --no-daemon --no-parallel --max-workers=2 --console=plain
 
       - name: Verify APK signatures, package multi-ABI assets & sign manifest.json.sig
         id: pkg
+        env:
+          VERSION_NAME: ${{ needs.check-release-gate.outputs.version_name }}
+          VERSION_CODE: ${{ needs.check-release-gate.outputs.version_code }}
+          TAG: ${{ needs.check-release-gate.outputs.tag }}
+          CHANNEL: ${{ needs.check-release-gate.outputs.channel }}
+          MIGRATION_MODE: ${{ needs.check-release-gate.outputs.migration_mode }}
+          KEY_ID: ${{ needs.check-release-gate.outputs.key_id }}
+          REPO_SLUG: ${{ github.repository }}
+          EXPECTED_CERT_SHA256: ${{ secrets.OPENVIBE_SIGNING_CERT_SHA256 }}
         run: |
           set -euo pipefail
           mkdir -p dist
-          VERSION_NAME="${{ needs.check-release-gate.outputs.version_name }}"
-          VERSION_CODE="${{ needs.check-release-gate.outputs.version_code }}"
-          TAG="${{ needs.check-release-gate.outputs.tag }}"
-          CHANNEL="${{ needs.check-release-gate.outputs.channel }}"
-          MIGRATION_MODE="${{ github.event.inputs.rootfs_migration_mode || 'FULL_ROOTFS_PRESERVE_USER_DATA' }}"
 
-          ARM64_SRC=$(find android/app/build/outputs/apk/arm64/release -name '*.apk' ! -name '*-unsigned.apk' | head -n 1)
-          X64_SRC=$(find android/app/build/outputs/apk/emulatorDev/release -name '*.apk' ! -name '*-unsigned.apk' | head -n 1)
-          if [ -z "$ARM64_SRC" ] || [ -z "$X64_SRC" ]; then
-            echo "ERROR: Expected signed arm64-v8a and x86_64 release APKs." >&2
+          mapfile -t ARM64_APKS < <(find android/app/build/outputs/apk/arm64/release -maxdepth 1 -type f -name '*.apk' ! -name '*-unsigned.apk' | sort)
+          mapfile -t X64_APKS < <(find android/app/build/outputs/apk/emulatorDev/release -maxdepth 1 -type f -name '*.apk' ! -name '*-unsigned.apk' | sort)
+
+          if [ "${#ARM64_APKS[@]}" -ne 1 ]; then
+            echo "ERROR: Expected strictly 1 signed arm64-v8a release APK, found ${#ARM64_APKS[@]}: ${ARM64_APKS[*]}" >&2
+            exit 1
+          fi
+          if [ "${#X64_APKS[@]}" -ne 1 ]; then
+            echo "ERROR: Expected strictly 1 signed x86_64 release APK, found ${#X64_APKS[@]}: ${X64_APKS[*]}" >&2
             exit 1
           fi
 
+          ARM64_SRC="${ARM64_APKS[0]}"
+          X64_SRC="${X64_APKS[0]}"
+
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$APKSIGNER" verify --verbose --print-certs "$ARM64_SRC"
-          "$APKSIGNER" verify --verbose --print-certs "$X64_SRC"
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: Could not locate apksigner under \$ANDROID_HOME/build-tools" >&2
+            exit 1
+          fi
+
+          verify_apk_sig() {
+            local apk="$1"
+            local out
+            out=$("$APKSIGNER" verify --verbose --print-certs "$apk")
+            printf '%s\n' "$out" >&2
+            if ! grep -Eq 'Verified using v[23] scheme \(APK Signature Scheme v[23]\): true' <<< "$out"; then
+              echo "ERROR: $apk is missing APK Signature Scheme v2/v3 verification." >&2
+              exit 1
+            fi
+            local cert_sha
+            cert_sha=$(awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print $2}' <<< "$out" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
+            if [[ ! "$cert_sha" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "ERROR: Could not parse valid SHA-256 signer digest for $apk: '$cert_sha'" >&2
+              exit 1
+            fi
+            printf '%s' "$cert_sha"
+          }
+
+          ARM64_CERT_SHA=$(verify_apk_sig "$ARM64_SRC")
+          X64_CERT_SHA=$(verify_apk_sig "$X64_SRC")
+
+          if [ "$ARM64_CERT_SHA" != "$X64_CERT_SHA" ]; then
+            echo "ERROR: arm64-v8a ($ARM64_CERT_SHA) and x86_64 ($X64_CERT_SHA) APKs are signed with different certificates!" >&2
+            exit 1
+          fi
+          if [ -n "${EXPECTED_CERT_SHA256:-}" ]; then
+            NORM_EXPECTED=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
+            if [ "$ARM64_CERT_SHA" != "$NORM_EXPECTED" ]; then
+              echo "ERROR: APK signing cert SHA-256 ($ARM64_CERT_SHA) does not match OPENVIBE_SIGNING_CERT_SHA256 secret ($NORM_EXPECTED)." >&2
+              exit 1
+            fi
+          fi
 
           ARM64_NAME="openvibe-${VERSION_NAME}-arm64-v8a.apk"
           X64_NAME="openvibe-${VERSION_NAME}-x86_64.apk"
@@ -214,53 +388,75 @@ jobs:
           ARM64_SHA=$(sha256sum "dist/$ARM64_NAME" | awk '{print $1}')
           X64_SIZE=$(stat -c %s "dist/$X64_NAME")
           X64_SHA=$(sha256sum "dist/$X64_NAME" | awk '{print $1}')
-          BASE_DL="https://github.com/${{ github.repository }}/releases/download/$TAG"
+          BASE_DL="https://github.com/${REPO_SLUG}/releases/download/${TAG}"
 
-          python3 - <<PY
+          export ARM64_NAME X64_NAME ARM64_SIZE ARM64_SHA X64_SIZE X64_SHA BASE_DL
+          python3 - <<'PY'
           import json
-          with open("android/app/src/arm64/assets/runtime/rootfs-arm64-v8a.meta", "r", encoding="utf-8") as mf:
-              arm64_meta = json.load(mf)
-          with open("android/app/src/emulatorDev/assets/runtime/rootfs-x86_64.meta", "r", encoding="utf-8") as mf:
-              x64_meta = json.load(mf)
+          import os
+          import re
+          from pathlib import Path
+
+          plugins_kt = Path("android/build-logic/src/main/kotlin/OpenCodePlugins.kt").read_text(encoding="utf-8")
+          min_sdk_match = re.search(r"\bconst\s+val\s+MIN_SDK\s*=\s*(\d+)", plugins_kt)
+          if not min_sdk_match:
+              raise SystemExit("ERROR: Could not parse MIN_SDK from android/build-logic/src/main/kotlin/OpenCodePlugins.kt")
+          min_sdk = int(min_sdk_match.group(1))
+
+          arm64_meta = json.loads(Path("android/app/src/arm64/assets/runtime/rootfs-arm64-v8a.meta").read_text(encoding="utf-8"))
+          x64_meta = json.loads(Path("android/app/src/emulatorDev/assets/runtime/rootfs-x86_64.meta").read_text(encoding="utf-8"))
+
+          version_name = os.environ["VERSION_NAME"]
+          version_code = int(os.environ["VERSION_CODE"])
+          channel = os.environ["CHANNEL"]
+          migration_mode = os.environ["MIGRATION_MODE"]
+          key_id = os.environ["KEY_ID"]
+          base_dl = os.environ["BASE_DL"]
+          arm64_name = os.environ["ARM64_NAME"]
+          x64_name = os.environ["X64_NAME"]
+
           manifest = {
               "schema_version": 3,
-              "key_id": "openvibe-release-ecdsa-p256-v1",
+              "key_id": key_id,
               "key_rotation_certificate_nullable": None,
               "revoked_key_ids": [],
-              "channel": "$CHANNEL",
-              "version_code": int("$VERSION_CODE"),
-              "version_name": "$VERSION_NAME",
+              "channel": channel,
+              "version_code": version_code,
+              "version_name": version_name,
               "rootfs_schema_version": int(arm64_meta["rootfs_schema_version"]),
-              "rootfs_migration_mode": "$MIGRATION_MODE",
-              "min_supported_android_sdk": 33,
+              "rootfs_migration_mode": migration_mode,
+              "min_supported_android_sdk": min_sdk,
               "is_critical_security_update": False,
               "kill_switch_features": [],
-              "changelog_en": "OpenVibe $VERSION_NAME for arm64-v8a and x86_64",
-              "changelog_fa": "انتشار نسخه $VERSION_NAME OpenVibe برای arm64-v8a و x86_64",
+              "changelog_en": f"OpenVibe {version_name} for arm64-v8a and x86_64",
+              "changelog_fa": f"انتشار نسخه {version_name} OpenVibe برای arm64-v8a و x86_64",
               "artifacts": {
                   "arm64-v8a": {
-                      "download_url": "$BASE_DL/$ARM64_NAME",
-                      "size_bytes": $ARM64_SIZE,
-                      "sha256_hex": "$ARM64_SHA",
-                      "uncompressed_rootfs_bytes": int(arm64_meta["uncompressed_bytes"])
+                      "download_url": f"{base_dl}/{arm64_name}",
+                      "size_bytes": int(os.environ["ARM64_SIZE"]),
+                      "sha256_hex": os.environ["ARM64_SHA"],
+                      "uncompressed_rootfs_bytes": int(arm64_meta["uncompressed_bytes"]),
                   },
                   "x86_64": {
-                      "download_url": "$BASE_DL/$X64_NAME",
-                      "size_bytes": $X64_SIZE,
-                      "sha256_hex": "$X64_SHA",
-                      "uncompressed_rootfs_bytes": int(x64_meta["uncompressed_bytes"])
-                  }
-              }
+                      "download_url": f"{base_dl}/{x64_name}",
+                      "size_bytes": int(os.environ["X64_SIZE"]),
+                      "sha256_hex": os.environ["X64_SHA"],
+                      "uncompressed_rootfs_bytes": int(x64_meta["uncompressed_bytes"]),
+                  },
+              },
           }
-          with open("dist/manifest.json", "w", encoding="utf-8") as f:
-              json.dump(manifest, f, separators=(",", ":"))
+          Path("dist/manifest.json").write_text(
+              json.dumps(manifest, separators=(",", ":")),
+              encoding="utf-8",
+          )
           PY
 
           openssl dgst -sha256 -sign /tmp/release_ecdsa_p256.pem -out dist/manifest.json.sig dist/manifest.json
           openssl dgst -sha256 -verify /tmp/release_ecdsa_p256_pub.pem -signature dist/manifest.json.sig dist/manifest.json
 
           SBOM_NAME="openvibe-${VERSION_NAME}-sbom.cdx.json"
-          VERSION_NAME="$VERSION_NAME" VERSION_CODE="$VERSION_CODE" SBOM_OUT="dist/$SBOM_NAME" python3 - <<'PY'
+          export SBOM_NAME SBOM_OUT="dist/$SBOM_NAME"
+          python3 - <<'PY'
           import datetime
           import json
           import os
@@ -276,6 +472,7 @@ jobs:
           catalog = tomllib.loads(Path("android/gradle/libs.versions.toml").read_text(encoding="utf-8"))
           versions = catalog.get("versions", {})
           libraries = catalog.get("libraries", {})
+          plugins = catalog.get("plugins", {})
 
           def maven_license(group: str, artifact: str) -> str | None:
               if group == "com.github.luben" and artifact == "zstd-jni":
@@ -286,7 +483,19 @@ jobs:
                   return "MIT"
               if group == "junit" and artifact == "junit":
                   return "EPL-1.0"
-              if group.startswith(("androidx.", "org.jetbrains.kotlinx", "org.jetbrains.kotlin", "com.android.", "com.squareup.okhttp3", "io.coil-kt.coil3", "com.google.zxing", "org.apache.commons", "io.getstream", "app.cash.turbine")):
+              if group.startswith((
+                  "androidx.",
+                  "org.jetbrains.kotlinx",
+                  "org.jetbrains.kotlin",
+                  "com.android.",
+                  "com.google.devtools.ksp",
+                  "com.squareup.okhttp3",
+                  "io.coil-kt.coil3",
+                  "com.google.zxing",
+                  "org.apache.commons",
+                  "io.getstream",
+                  "app.cash.turbine",
+              )):
                   return "Apache-2.0"
               return None
 
@@ -306,11 +515,13 @@ jobs:
               if not module or ":" not in module:
                   continue
               group, artifact = module.split(":", 1)
-              ver = spec.get("version")
+              raw_ver = spec.get("version")
+              ver = raw_ver if isinstance(raw_ver, str) else None
               ver_source = "explicit"
-              if not ver and "version.ref" in spec:
-                  ver = versions.get(spec["version.ref"])
-                  ver_source = f"version.ref:{spec['version.ref']}"
+              if not ver and isinstance(raw_ver, dict) and "ref" in raw_ver:
+                  ver_ref = raw_ver["ref"]
+                  ver = versions.get(ver_ref)
+                  ver_source = f"version.ref:{ver_ref}"
               if not ver and group.startswith("androidx.compose."):
                   ver = versions.get("composeBom")
                   ver_source = "composeBom"
@@ -335,18 +546,68 @@ jobs:
                   comp["licenses"] = [{"expression": lic}]
               components.append(comp)
 
+          # Include Gradle plugins (e.g. com.google.devtools.ksp) as build-scope components
+          for key, spec in sorted(plugins.items()):
+              plugin_id = spec.get("id")
+              raw_ver = spec.get("version")
+              if isinstance(raw_ver, dict) and "ref" in raw_ver:
+                  ver = versions.get(raw_ver["ref"])
+              elif isinstance(raw_ver, str):
+                  ver = raw_ver
+              else:
+                  ver = None
+              if not plugin_id or not ver:
+                  continue
+              lic = maven_license(plugin_id, plugin_id)
+              comp = {
+                  "type": "library",
+                  "bom-ref": f"gradle-plugin:{plugin_id}:{ver}",
+                  "group": plugin_id,
+                  "name": plugin_id,
+                  "version": str(ver),
+                  "purl": f"pkg:maven/{plugin_id}/{plugin_id}.gradle.plugin@{ver}",
+                  "scope": "optional",
+                  "properties": [
+                      {"name": "openvibe:source", "value": "android/gradle/libs.versions.toml"},
+                      {"name": "openvibe:category", "value": "build"},
+                  ],
+              }
+              if lic:
+                  comp["licenses"] = [{"expression": lic}]
+              components.append(comp)
+
+          # Parse native proot/talloc versions dynamically from build_proot_ndk.py
+          build_proot_py = Path("rootfs-builder/build_proot_ndk.py").read_text(encoding="utf-8")
+          proot_ver_match = re.search(r'#define VERSION \\"v?([^\\"]+)\\"', build_proot_py)
+          proot_commit_match = re.search(r"termux/proot\s*\([^)]*@\s*([0-9a-f]{7,40})\)", build_proot_py)
+          if not proot_ver_match:
+              raise SystemExit("ERROR: Could not parse proot VERSION from rootfs-builder/build_proot_ndk.py")
+          proot_ver = proot_ver_match.group(1)
+          proot_commit = proot_commit_match.group(1) if proot_commit_match else proot_ver
+          proot_display_ver = f"{proot_ver}+commit.{proot_commit}" if proot_commit_match else proot_ver
+
+          t_maj = re.search(r"-DTALLOC_BUILD_VERSION_MAJOR=(\d+)", build_proot_py)
+          t_min = re.search(r"-DTALLOC_BUILD_VERSION_MINOR=(\d+)", build_proot_py)
+          t_rel = re.search(r"-DTALLOC_BUILD_VERSION_RELEASE=(\d+)", build_proot_py)
+          if not (t_maj and t_min and t_rel):
+              raise SystemExit("ERROR: Could not parse talloc version from rootfs-builder/build_proot_ndk.py")
+          talloc_ver = f"{t_maj.group(1)}.{t_min.group(1)}.{t_rel.group(1)}"
+
           # Native & guest runtime components
           arm64_meta = json.loads(Path("android/app/src/arm64/assets/runtime/rootfs-arm64-v8a.meta").read_text(encoding="utf-8"))
           x64_meta = json.loads(Path("android/app/src/emulatorDev/assets/runtime/rootfs-x86_64.meta").read_text(encoding="utf-8"))
+          openchamber_ver = arm64_meta["openchamber_bundled_version"]
+          opencode_ver = arm64_meta["opencode_bundled_version"]
+          node_ver = arm64_meta["node_bundled_version"]
 
           components.extend([
               {
                   "type": "application",
-                  "bom-ref": "native:termux-proot:5.1.107.105",
+                  "bom-ref": f"native:termux-proot:{proot_ver}",
                   "group": "termux",
                   "name": "proot",
-                  "version": "5.1.107.105+commit.3135229",
-                  "purl": "pkg:github/termux/proot@3135229",
+                  "version": proot_display_ver,
+                  "purl": f"pkg:github/termux/proot@{proot_commit}",
                   "licenses": [{"expression": "GPL-2.0-or-later"}],
                   "properties": [
                       {"name": "openvibe:source", "value": "rootfs-builder/build_proot_ndk.py"},
@@ -355,41 +616,47 @@ jobs:
               },
               {
                   "type": "library",
-                  "bom-ref": "native:samba-talloc:2.4.3",
+                  "bom-ref": f"native:samba-talloc:{talloc_ver}",
                   "group": "samba",
                   "name": "talloc",
-                  "version": "2.4.3",
-                  "purl": "pkg:generic/talloc@2.4.3",
+                  "version": talloc_ver,
+                  "purl": f"pkg:generic/talloc@{talloc_ver}",
                   "licenses": [{"expression": "LGPL-3.0-or-later"}],
                   "properties": [{"name": "openvibe:source", "value": "rootfs-builder/build_proot_ndk.py"}],
               },
               {
                   "type": "application",
-                  "bom-ref": f"guest:opencode:{arm64_meta['opencode_bundled_version']}",
+                  "bom-ref": f"guest:opencode:{opencode_ver}",
                   "group": "anomalyco",
                   "name": "opencode",
-                  "version": arm64_meta["opencode_bundled_version"],
-                  "purl": f"pkg:github/anomalyco/opencode@v{arm64_meta['opencode_bundled_version']}",
+                  "version": opencode_ver,
+                  "purl": f"pkg:github/anomalyco/opencode@v{opencode_ver}",
                   "licenses": [{"expression": "MIT"}],
-                  "properties": [{"name": "openvibe:source", "value": "rootfs-builder/build_rootfs.sh"}],
+                  "properties": [
+                      {"name": "openvibe:source", "value": "rootfs-builder/build_rootfs.sh"},
+                      {"name": "openvibe:note", "value": "Compiled single binary embedding Bun runtime and third-party notices"},
+                  ],
               },
               {
                   "type": "application",
-                  "bom-ref": f"guest:nodejs:{arm64_meta['node_bundled_version']}",
+                  "bom-ref": f"guest:nodejs:{node_ver}",
                   "group": "nodejs",
                   "name": "node",
-                  "version": arm64_meta["node_bundled_version"],
-                  "purl": f"pkg:generic/node@v{arm64_meta['node_bundled_version']}",
-                  "licenses": [{"expression": "MIT"}],
-                  "properties": [{"name": "openvibe:source", "value": "rootfs-builder/build_rootfs.sh"}],
+                  "version": node_ver,
+                  "purl": f"pkg:generic/node@v{node_ver}",
+                  "licenses": [{"expression": "NOASSERTION"}],
+                  "properties": [
+                      {"name": "openvibe:source", "value": "rootfs-builder/build_rootfs.sh"},
+                      {"name": "openvibe:note", "value": "Node.js core is MIT with bundled third-party deps (V8 BSD-3-Clause, OpenSSL Apache-2.0, libuv MIT, etc.)"},
+                  ],
               },
               {
                   "type": "library",
-                  "bom-ref": f"guest:openchamber-web:{arm64_meta['openchamber_bundled_version']}",
+                  "bom-ref": f"guest:openchamber-web:{openchamber_ver}",
                   "group": "@openchamber",
                   "name": "web",
-                  "version": arm64_meta["openchamber_bundled_version"],
-                  "purl": f"pkg:npm/%40openchamber/web@{arm64_meta['openchamber_bundled_version']}",
+                  "version": openchamber_ver,
+                  "purl": f"pkg:npm/%40openchamber/web@{openchamber_ver}",
                   "licenses": [{"expression": "MIT"}],
                   "properties": [
                       {"name": "openvibe:source", "value": "rootfs-builder/build_rootfs.sh"},
@@ -399,23 +666,44 @@ jobs:
               },
           ])
 
-          # Parse Debian trixie included package list from build_rootfs.sh
-          build_sh = Path("rootfs-builder/build_rootfs.sh").read_text(encoding="utf-8")
-          m = re.search(r'include_pkgs="([^"]+)"', build_sh)
-          if m:
-              for pkg in [p.strip() for p in m.group(1).split(",") if p.strip()]:
+          # Prefer exact dpkg-query sidecar emitted by build_rootfs.sh; fall back to include_pkgs list.
+          pkgs_sidecar = Path("android/app/src/arm64/assets/runtime/rootfs-arm64-v8a.packages")
+          if pkgs_sidecar.is_file():
+              for line in pkgs_sidecar.read_text(encoding="utf-8").splitlines():
+                  if "\t" not in line:
+                      continue
+                  pkg, ver = line.split("\t", 1)
+                  pkg, ver = pkg.strip(), ver.strip()
+                  if not pkg or not ver:
+                      continue
                   components.append({
                       "type": "library",
-                      "bom-ref": f"deb:debian:{pkg}@trixie",
+                      "bom-ref": f"deb:debian:{pkg}@{ver}",
                       "group": "debian",
                       "name": pkg,
-                      "version": "trixie",
-                      "purl": f"pkg:deb/debian/{pkg}?distro=debian-13",
+                      "version": ver,
+                      "purl": f"pkg:deb/debian/{pkg}@{ver}?distro=debian-13",
                       "properties": [
-                          {"name": "openvibe:source", "value": "rootfs-builder/build_rootfs.sh"},
-                          {"name": "openvibe:note", "value": "Pinned to Debian 13 (trixie) minbase suite at rootfs build time"},
+                          {"name": "openvibe:source", "value": str(pkgs_sidecar)},
                       ],
                   })
+          else:
+              build_sh = Path("rootfs-builder/build_rootfs.sh").read_text(encoding="utf-8")
+              m = re.search(r'include_pkgs="([^"]+)"', build_sh)
+              if m:
+                  for pkg in [p.strip() for p in m.group(1).split(",") if p.strip()]:
+                      components.append({
+                          "type": "library",
+                          "bom-ref": f"deb:debian:{pkg}@trixie",
+                          "group": "debian",
+                          "name": pkg,
+                          "version": "trixie",
+                          "purl": f"pkg:deb/debian/{pkg}?distro=debian-13",
+                          "properties": [
+                              {"name": "openvibe:source", "value": "rootfs-builder/build_rootfs.sh"},
+                              {"name": "openvibe:note", "value": "Pinned to Debian 13 (trixie) minbase suite at rootfs build time (sidecar .packages absent)"},
+                          ],
+                      })
 
           sbom = {
               "bomFormat": "CycloneDX",
@@ -445,28 +733,44 @@ jobs:
           PY
 
           (cd dist && sha256sum "$ARM64_NAME" "$X64_NAME" "$SBOM_NAME" manifest.json manifest.json.sig > SHA256SUMS.txt)
-          rm -f /tmp/release_ecdsa_p256.pem /tmp/release_ecdsa_p256_pub.pem /tmp/openvibe-release.jks
 
-          cat > dist/release-notes.md <<EOF
-          ## OpenVibe $VERSION_NAME ($VERSION_CODE)
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          version_name = os.environ["VERSION_NAME"]
+          version_code = os.environ["VERSION_CODE"]
+          arm64_name = os.environ["ARM64_NAME"]
+          x64_name = os.environ["X64_NAME"]
+          sbom_name = os.environ["SBOM_NAME"]
+          notes = f"""## OpenVibe {version_name} ({version_code})
 
           ### Supported Device Architectures
-          - \`$ARM64_NAME\` (**arm64-v8a**) — Modern 64-bit Android phones and tablets
-          - \`$X64_NAME\` (**x86_64**) — 64-bit Chromebooks, WSA, x86_64 tablets, and emulators
+          - `{arm64_name}` (**arm64-v8a**) — Modern 64-bit Android phones and tablets
+          - `{x64_name}` (**x86_64**) — 64-bit Chromebooks, WSA, x86_64 tablets, and emulators
 
-          > Note: 32-bit \`armeabi-v7a\` is unsupported because OpenCode v2.5.1 and Node.js v24 require 64-bit Linux environments.
+          > Note: 32-bit `armeabi-v7a` is unsupported because OpenCode v2.5.1 and Node.js v24 require 64-bit Linux environments.
 
           ### Included Verification & Compliance Assets
-          - \`manifest.json\` & \`manifest.json.sig\` (Detached ECDSA P-256 update manifest)
-          - \`$SBOM_NAME\` (CycloneDX 1.5 JSON software bill of materials)
-          - \`SHA256SUMS.txt\` (Artifact SHA-256 checksums)
-          EOF
-          echo "arm64_name=$ARM64_NAME" >> "$GITHUB_OUTPUT"
-          echo "x64_name=$X64_NAME" >> "$GITHUB_OUTPUT"
-          echo "sbom_name=$SBOM_NAME" >> "$GITHUB_OUTPUT"
+          - `manifest.json` & `manifest.json.sig` (Detached ECDSA P-256 update manifest)
+          - `{sbom_name}` (CycloneDX 1.5 JSON software bill of materials)
+          - `SHA256SUMS.txt` (Artifact SHA-256 checksums)
+          """
+          Path("dist/release-notes.md").write_text("\n".join(line.lstrip() for line in notes.splitlines()) + "\n", encoding="utf-8")
+          PY
+
+          {
+            echo "arm64_name=$ARM64_NAME"
+            echo "x64_name=$X64_NAME"
+            echo "sbom_name=$SBOM_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Clean up temporary signing keys
+        if: always()
+        run: rm -f /tmp/release_ecdsa_p256.pem /tmp/release_ecdsa_p256_pub.pem /tmp/openvibe-release.jks
 
       - name: Upload signed multi-ABI release assets to GitHub Releases
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ needs.check-release-gate.outputs.tag }}
           name: OpenVibe v${{ needs.check-release-gate.outputs.version_name }}

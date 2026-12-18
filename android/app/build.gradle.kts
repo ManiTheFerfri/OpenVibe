@@ -37,6 +37,9 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val updatePubkey = providers.environmentVariable("OPENVIBE_UPDATE_PUBKEY_B64").orNull
             ?: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEruiMbZ1Z0Rar8ty3+85krZlO3DfzN8VDxCXNjwbbzdb7E9HBMv96fn/nvuRXqqmu++GTcZF4H5TNN/orr26T3w=="
+        require(updatePubkey.matches(Regex("^[A-Za-z0-9+/=]+$"))) {
+            "OPENVIBE_UPDATE_PUBKEY_B64 must be strict Base64 (^[A-Za-z0-9+/=]+$)"
+        }
         buildConfigField("String", "OPENVIBE_UPDATE_PUBKEY_B64", "\"$updatePubkey\"")
         buildConfigField("String", "OPENVIBE_REPO_SLUG", "\"ManiTheFerfri/OpenVibe\"")
     }
