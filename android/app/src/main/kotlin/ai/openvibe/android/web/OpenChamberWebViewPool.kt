@@ -43,6 +43,7 @@ class OpenChamberWebViewPool {
         onLoadFailure: (String) -> Unit,
         onOpenControlRoom: () -> Unit,
         onNotice: (String) -> Unit = {},
+        onProgressChanged: (Int) -> Unit = {},
         backgroundColor: Int? = null,
     ): PooledWebSlot {
         check(Looper.myLooper() == Looper.getMainLooper()) {
@@ -65,6 +66,7 @@ class OpenChamberWebViewPool {
             existing.webView.onLoadFailure = onLoadFailure
             existing.webView.onOpenControlRoom = onOpenControlRoom
             existing.webView.onNotice = onNotice
+            existing.webView.onProgressChanged = onProgressChanged
             (existing.webView.parent as? ViewGroup)?.removeView(existing.webView)
             return existing
         }
@@ -96,6 +98,7 @@ class OpenChamberWebViewPool {
                 },
                 onOpenControlRoom = onOpenControlRoom,
                 onNotice = onNotice,
+                onProgressChanged = onProgressChanged,
                 initialBackgroundColor = backgroundColor,
             )
         } else {
@@ -115,6 +118,7 @@ class OpenChamberWebViewPool {
                 },
                 onOpenControlRoom = onOpenControlRoom,
                 onNotice = onNotice,
+                onProgressChanged = onProgressChanged,
             )
         }
         val profile = WebSessionProfiles.applyToWebView(webView, targetId)

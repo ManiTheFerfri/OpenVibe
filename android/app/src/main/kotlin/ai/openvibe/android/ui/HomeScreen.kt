@@ -1,31 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 package ai.openvibe.android.ui
 
+import ai.opencode.app.R
 import ai.opencode.core.ui.LtrCodeSubtree
+import ai.opencode.core.ui.OpenCodeAlertDialog
 import ai.opencode.core.ui.OpenCodeFonts
+import ai.opencode.core.ui.OpenCodeIcon
 import ai.opencode.core.ui.OpenCodeTheme
+import ai.opencode.core.ui.SFSymbol
 import ai.openvibe.android.core.chambers.RemoteChamberProfile
 import ai.openvibe.android.core.preferences.OpenVibePreferences
+import ai.openvibe.android.core.preferences.OpenVibePreferencesRepository
 import ai.openvibe.android.engine.bootstrap.BootstrapUiState
 import ai.openvibe.android.engine.runtime.OpenChamberServerState
+import ai.openvibe.android.workspace.direct.DirectPhoneStorageManager
 import ai.openvibe.android.workspace.direct.RecentPhoneWorkspace
 import ai.openvibe.android.workspace.direct.ResolvedPhoneWorkspace
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -39,18 +50,33 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     bootstrapState: BootstrapUiState,
@@ -73,10 +99,17 @@ fun HomeScreen(
     onRepairRuntime: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    defaultWorkspacePath: String = OpenVibePreferencesRepository.DEFAULT_PHONE_WORKSPACE_PATH,
+    onCopyLogs: (() -> Unit)? = null,
     onLogsExpandedChanged: (Boolean) -> Unit = {},
 ) {
     val colors = OpenCodeTheme.colors
+    val haptics = LocalHapticFeedback.current
+    val layoutDir = LocalLayoutDirection.current
+    val activeLabel = stringResource(R.string.openvibe_state_active)
+
     var showLogs by rememberSaveable { mutableStateOf(false) }
+    var showRepairConfirm by remember { mutableStateOf(false) }
     LaunchedEffect(showLogs) { onLogsExpandedChanged(showLogs) }
 
     Column(
@@ -95,28 +128,29 @@ fun HomeScreen(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "OpenVibe",
+                        text = stringResource(R.string.app_name),
                         fontSize = 24.sp,
                         fontWeight = FontWeight.Bold,
                         color = colors.strongText,
+                        modifier = Modifier.semantics { heading() },
                     )
                     Text(
-                        text = "On-device OpenChamber & OpenCode 2.5.1",
+                        text = stringResource(R.string.openvibe_home_subtitle),
                         fontSize = 13.sp,
                         color = colors.secondaryText,
                     )
                 }
                 OutlinedButton(
                     onClick = onOpenSettings,
-                    modifier = Modifier.testTag("openvibe_open_settings_btn"),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("openvibe_open_settings_btn"),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text("Settings")
+                    Text(stringResource(R.string.openvibe_action_settings))
                 }
             }
 
@@ -125,7 +159,9 @@ fun HomeScreen(
                 val noticeBorder = if (colors.isDark) Color(0xFF8E6723) else Color(0xFFD9A641)
                 val noticeInk = if (colors.isDark) Color(0xFFF6D38D) else Color(0xFF6B4C0E)
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                     shape = RoundedCornerShape(12.dp),
                     color = noticeBg,
                     border = BorderStroke(1.dp, noticeBorder),
@@ -141,8 +177,11 @@ fun HomeScreen(
                             fontSize = 13.sp,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = onDismissNotice) {
-                            Text("OK", color = noticeInk)
+                        TextButton(
+                            onClick = onDismissNotice,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(stringResource(R.string.openvibe_action_ok), color = noticeInk)
                         }
                     }
                 }
@@ -162,19 +201,35 @@ fun HomeScreen(
                     EngineStatusHeader(bootstrapState = bootstrapState, serverState = serverState)
 
                     val canOpen = serverState is OpenChamberServerState.Running
+                    val isStarting = serverState is OpenChamberServerState.Starting ||
+                        bootstrapState is BootstrapUiState.Extracting ||
+                        bootstrapState is BootstrapUiState.Verifying
                     Button(
                         onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (canOpen) onOpenLocalChamber() else onRestartEngine()
                         },
-                        modifier = Modifier.fillMaxWidth().testTag("openvibe_primary_engine_btn"),
+                        enabled = canOpen || !isStarting,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("openvibe_primary_engine_btn"),
                         shape = RoundedCornerShape(12.dp),
                     ) {
+                        if (isStarting && !canOpen) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp).padding(end = 2.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.size(8.dp))
+                        }
                         Text(
                             text = when {
-                                canOpen -> "Open OpenChamber"
-                                bootstrapState is BootstrapUiState.Failed || serverState is OpenChamberServerState.Failed -> "Retry Boot"
-                                serverState is OpenChamberServerState.Starting -> "Restart Boot"
-                                else -> "Start Local Engine"
+                                canOpen -> stringResource(R.string.openvibe_home_btn_open_chamber)
+                                bootstrapState is BootstrapUiState.Failed || serverState is OpenChamberServerState.Failed ->
+                                    stringResource(R.string.openvibe_home_btn_retry_boot)
+                                isStarting -> stringResource(R.string.openvibe_home_btn_starting)
+                                else -> stringResource(R.string.openvibe_home_btn_start_engine)
                             },
                             maxLines = 1,
                             softWrap = false,
@@ -183,67 +238,123 @@ fun HomeScreen(
                         )
                     }
 
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (serverState is OpenChamberServerState.Running || serverState is OpenChamberServerState.Starting) {
                             OutlinedButton(
-                                onClick = onRestartEngine,
-                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRestartEngine()
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(10.dp),
                             ) {
-                                Text("Restart", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+                                Text(
+                                    stringResource(R.string.openvibe_home_btn_restart),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                             OutlinedButton(
-                                onClick = onStopEngine,
-                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onStopEngine()
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(10.dp),
                             ) {
-                                Text("Stop", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+                                Text(
+                                    stringResource(R.string.openvibe_home_btn_stop),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
                         OutlinedButton(
                             onClick = { showLogs = !showLogs },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.heightIn(min = 48.dp),
                             shape = RoundedCornerShape(10.dp),
                         ) {
                             Text(
-                                text = if (showLogs) "Hide Logs" else "Logs",
+                                text = stringResource(
+                                    if (showLogs) R.string.openvibe_home_btn_hide_logs else R.string.openvibe_home_btn_logs,
+                                ),
                                 maxLines = 1,
                                 softWrap = false,
-                                textAlign = TextAlign.Center,
                             )
                         }
                         if (bootstrapState is BootstrapUiState.Failed || serverState is OpenChamberServerState.Failed) {
-                            TextButton(onClick = onRepairRuntime) {
-                                Text("Repair", maxLines = 1, softWrap = false)
+                            TextButton(
+                                onClick = { showRepairConfirm = true },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(
+                                    stringResource(R.string.openvibe_home_btn_repair),
+                                    color = colors.danger,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
                     }
 
                     AnimatedVisibility(visible = showLogs) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
-                            color = colors.codeBand,
-                            border = BorderStroke(1.dp, colors.border),
-                        ) {
-                            LtrCodeSubtree {
-                                val text = if (recentLogs.isEmpty()) {
-                                    "No daemon logs yet."
-                                } else {
-                                    recentLogs.takeLast(40).joinToString("\n")
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (recentLogs.isNotEmpty() && onCopyLogs != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onCopyLogs()
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        OpenCodeIcon(
+                                            symbol = SFSymbol.DocOnDoc,
+                                            contentDescription = null,
+                                            size = 16.dp,
+                                            tint = colors.accent,
+                                        )
+                                        Spacer(Modifier.size(6.dp))
+                                        Text(stringResource(R.string.openvibe_action_copy_logs))
+                                    }
                                 }
-                                Text(
-                                    text = text,
-                                    fontFamily = OpenCodeFonts.jetbrainsMono,
-                                    fontSize = 11.sp,
-                                    lineHeight = 15.sp,
-                                    color = colors.secondaryText,
-                                    modifier = Modifier.padding(10.dp),
-                                )
+                            }
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.codeBand,
+                                border = BorderStroke(1.dp, colors.border),
+                            ) {
+                                val emptyLogsText = stringResource(R.string.openvibe_home_logs_empty)
+                                LtrCodeSubtree {
+                                    val text = if (recentLogs.isEmpty()) {
+                                        emptyLogsText
+                                    } else {
+                                        recentLogs.takeLast(120).joinToString("\n")
+                                    }
+                                    SelectionContainer {
+                                        Text(
+                                            text = text,
+                                            fontFamily = OpenCodeFonts.jetbrainsMono,
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.sp,
+                                            color = colors.secondaryText,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 260.dp)
+                                                .verticalScroll(rememberScrollState())
+                                                .horizontalScroll(rememberScrollState())
+                                                .padding(10.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -263,14 +374,15 @@ fun HomeScreen(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Workspace Folder",
+                            text = stringResource(R.string.openvibe_home_workspace_title),
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.strongText,
+                            modifier = Modifier.weight(1f).semantics { heading() },
                         )
                         StorageAccessPill(granted = hasAllFilesAccess)
                     }
@@ -289,17 +401,30 @@ fun HomeScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = "Grant All Files Access so OpenVibe can work directly inside /storage/emulated/0/OpenVibe/projects and any folder on your phone without copying files.",
+                                    text = stringResource(
+                                        R.string.openvibe_home_storage_rationale,
+                                        "\u2066$defaultWorkspacePath\u2069",
+                                    ),
                                     fontSize = 13.sp,
                                     color = warnInk,
                                 )
                                 Button(
                                     onClick = onRequestAllFilesAccess,
-                                    modifier = Modifier.fillMaxWidth().testTag("openvibe_grant_all_files_btn"),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC96221)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("openvibe_grant_all_files_btn"),
+                                    // WCAG AA >= 5.2:1 contrast ratio with white label.
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFA64B12)),
                                     shape = RoundedCornerShape(10.dp),
                                 ) {
-                                    Text("Grant All Files Access", color = Color.White, maxLines = 1, softWrap = false)
+                                    Text(
+                                        stringResource(R.string.openvibe_home_btn_grant_storage),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }
@@ -316,7 +441,7 @@ fun HomeScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = "Active Folder",
+                                text = stringResource(R.string.openvibe_home_active_folder),
                                 fontSize = 11.sp,
                                 color = colors.tertiaryText,
                             )
@@ -334,17 +459,20 @@ fun HomeScreen(
                         }
                     }
 
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Button(
                             onClick = onPickPhoneFolder,
-                            modifier = Modifier.weight(1f).testTag("openvibe_saf_picker_btn"),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("openvibe_saf_picker_btn"),
                             shape = RoundedCornerShape(12.dp),
                         ) {
                             Text(
-                                text = "Choose Folder",
+                                text = stringResource(R.string.openvibe_home_btn_choose_folder),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
@@ -352,12 +480,12 @@ fun HomeScreen(
                             )
                         }
                         OutlinedButton(
-                            onClick = { onSelectWorkspacePath("/root/projects-private") },
-                            modifier = Modifier.weight(1f),
+                            onClick = { onSelectWorkspacePath(DirectPhoneStorageManager.GUEST_PRIVATE_PATH) },
+                            modifier = Modifier.heightIn(min = 48.dp),
                             shape = RoundedCornerShape(12.dp),
                         ) {
                             Text(
-                                text = "Private Sandbox",
+                                text = stringResource(R.string.openvibe_home_btn_private_sandbox),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
@@ -368,7 +496,7 @@ fun HomeScreen(
 
                     if (recentWorkspaces.isNotEmpty()) {
                         Text(
-                            text = "Quick Switch Folders",
+                            text = stringResource(R.string.openvibe_home_quick_switch),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = colors.secondaryText,
@@ -380,7 +508,11 @@ fun HomeScreen(
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { onSelectWorkspacePath(item.path) },
+                                        .heightIn(min = 48.dp)
+                                        .clickable(role = Role.Button) { onSelectWorkspacePath(item.path) }
+                                        .semantics {
+                                            if (isCurrent) stateDescription = activeLabel
+                                        },
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (isCurrent) colors.groupedCanvas else colors.canvas,
                                     border = BorderStroke(
@@ -413,7 +545,7 @@ fun HomeScreen(
                                         }
                                         if (isCurrent) {
                                             Text(
-                                                text = "Active",
+                                                text = activeLabel,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = colors.accent,
@@ -440,23 +572,31 @@ fun HomeScreen(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Remote Chambers",
+                            text = stringResource(R.string.openvibe_home_remote_title),
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.strongText,
+                            modifier = Modifier.weight(1f).semantics { heading() },
                         )
-                        TextButton(onClick = onOpenSettings) {
-                            Text(if (remoteChambers.isEmpty()) "Add Remote" else "Manage")
+                        TextButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (remoteChambers.isEmpty()) R.string.openvibe_home_remote_add else R.string.openvibe_home_remote_manage,
+                                ),
+                            )
                         }
                     }
 
                     if (remoteChambers.isEmpty()) {
                         Text(
-                            text = "No remote OpenChamber servers configured. Add one in Settings to connect to a desktop or cloud workstation.",
+                            text = stringResource(R.string.openvibe_home_remote_empty),
                             fontSize = 13.sp,
                             color = colors.secondaryText,
                         )
@@ -466,7 +606,11 @@ fun HomeScreen(
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onOpenRemoteChamber(chamber) },
+                                    .heightIn(min = 48.dp)
+                                    .clickable(role = Role.Button) { onOpenRemoteChamber(chamber) }
+                                    .semantics {
+                                        if (isSelected) stateDescription = activeLabel
+                                    },
                                 shape = RoundedCornerShape(10.dp),
                                 color = colors.canvas,
                                 border = BorderStroke(
@@ -476,7 +620,7 @@ fun HomeScreen(
                             ) {
                                 Row(
                                     modifier = Modifier.padding(12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
@@ -497,12 +641,26 @@ fun HomeScreen(
                                             )
                                         }
                                     }
-                                    Text(
-                                        text = "Connect ->",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.accent,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.openvibe_action_connect),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.accent,
+                                        )
+                                        OpenCodeIcon(
+                                            symbol = SFSymbol.ArrowRight,
+                                            contentDescription = null,
+                                            size = 16.dp,
+                                            tint = colors.accent,
+                                            modifier = Modifier.graphicsLayer {
+                                                scaleX = if (layoutDir == LayoutDirection.Rtl) -1f else 1f
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -512,6 +670,29 @@ fun HomeScreen(
             Spacer(Modifier.height(12.dp))
         }
     }
+
+    if (showRepairConfirm) {
+        OpenCodeAlertDialog(
+            onDismissRequest = { showRepairConfirm = false },
+            title = { Text(stringResource(R.string.openvibe_repair_confirm_title)) },
+            text = { Text(stringResource(R.string.openvibe_repair_confirm_message)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showRepairConfirm = false
+                        onRepairRuntime()
+                    },
+                ) {
+                    Text(stringResource(R.string.openvibe_repair_confirm_btn))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRepairConfirm = false }) {
+                    Text(stringResource(R.string.openvibe_action_cancel))
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -520,42 +701,69 @@ private fun EngineStatusHeader(
     serverState: OpenChamberServerState,
 ) {
     val colors = OpenCodeTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = when {
-                        bootstrapState is BootstrapUiState.Failed -> "Bootstrap Error"
-                        serverState is OpenChamberServerState.Running -> "Local Engine Ready"
-                        serverState is OpenChamberServerState.Failed -> "Engine Stopped with Error"
-                        bootstrapState is BootstrapUiState.Extracting -> "Extracting Local Runtime"
-                        bootstrapState is BootstrapUiState.Verifying -> "Verifying Runtime"
-                        serverState is OpenChamberServerState.Starting -> "Starting OpenChamber"
-                        else -> "Embedded OpenVibe Engine"
+                        bootstrapState is BootstrapUiState.Failed ->
+                            stringResource(R.string.openvibe_home_status_bootstrap_error)
+                        serverState is OpenChamberServerState.Running ->
+                            stringResource(R.string.openvibe_home_status_ready)
+                        serverState is OpenChamberServerState.Failed ->
+                            stringResource(R.string.openvibe_home_status_failed)
+                        bootstrapState is BootstrapUiState.Extracting ->
+                            stringResource(R.string.openvibe_home_status_extracting)
+                        bootstrapState is BootstrapUiState.Verifying ->
+                            stringResource(R.string.openvibe_home_status_verifying)
+                        serverState is OpenChamberServerState.Starting ->
+                            stringResource(R.string.openvibe_home_status_starting)
+                        else -> stringResource(R.string.openvibe_home_status_idle)
                     },
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.strongText,
+                    modifier = Modifier.semantics { heading() },
                 )
                 Spacer(Modifier.height(2.dp))
                 val detail = when {
                     bootstrapState is BootstrapUiState.Failed -> bootstrapState.message
                     serverState is OpenChamberServerState.Running -> {
-                        val ocLabel = if (serverState.opencodeReady) "OpenCode 2.5.1 ready" else "Warming OpenCode..."
-                        "OpenChamber ${serverState.openchamberVersion} • ${serverState.baseUrl} • $ocLabel"
+                        val ocLabel = stringResource(
+                            if (serverState.opencodeReady) {
+                                R.string.openvibe_home_detail_opencode_ready
+                            } else {
+                                R.string.openvibe_home_detail_opencode_warming
+                            },
+                        )
+                        val versionAndUrl = buildString {
+                            append(serverState.openchamberVersion)
+                            append(" • ")
+                            append("\u2066")
+                            append(serverState.baseUrl)
+                            append("\u2069")
+                        }
+                        stringResource(R.string.openvibe_home_detail_running, versionAndUrl, ocLabel)
                     }
                     serverState is OpenChamberServerState.Failed -> serverState.message
                     bootstrapState is BootstrapUiState.Extracting -> {
                         val pct = (bootstrapState.progress.fraction * 100f).toInt().coerceIn(0, 100)
-                        "$pct% (${bootstrapState.progress.extractedEntries} entries)"
+                        stringResource(
+                            R.string.openvibe_home_detail_extracting,
+                            pct,
+                            bootstrapState.progress.extractedEntries,
+                        )
                     }
                     bootstrapState is BootstrapUiState.Verifying -> bootstrapState.message
                     serverState is OpenChamberServerState.Starting -> serverState.stage
-                    else -> "Local Debian PRoot + @openchamber/web 2.10.2"
+                    else -> stringResource(R.string.openvibe_home_detail_idle)
                 }
                 Text(
                     text = detail,
@@ -581,17 +789,35 @@ private fun EngineStatusHeader(
 
         when (bootstrapState) {
             is BootstrapUiState.Extracting -> {
+                val fraction = bootstrapState.progress.fraction.coerceIn(0f, 1f)
+                val pct = (fraction * 100f).toInt().coerceIn(0, 100)
+                val progressDesc = stringResource(R.string.openvibe_home_progress_percent, pct)
                 LinearProgressIndicator(
-                    progress = { bootstrapState.progress.fraction.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(6.dp),
+                    progress = { fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .semantics { contentDescription = progressDesc },
                 )
             }
             is BootstrapUiState.Verifying -> {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp))
+                val workingDesc = stringResource(R.string.openvibe_home_progress_indeterminate)
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .semantics { contentDescription = workingDesc },
+                )
             }
             else -> {
                 if (serverState is OpenChamberServerState.Starting) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp))
+                    val workingDesc = stringResource(R.string.openvibe_home_progress_indeterminate)
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .semantics { contentDescription = workingDesc },
+                    )
                 }
             }
         }
@@ -625,7 +851,9 @@ private fun StorageAccessPill(granted: Boolean) {
         border = BorderStroke(1.dp, border),
     ) {
         Text(
-            text = if (granted) "All Files Granted" else "Permission Needed",
+            text = stringResource(
+                if (granted) R.string.openvibe_home_storage_granted else R.string.openvibe_home_storage_needed,
+            ),
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             color = ink,

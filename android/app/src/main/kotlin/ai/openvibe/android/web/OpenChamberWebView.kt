@@ -15,6 +15,7 @@ import android.os.Environment
 import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
+import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -70,6 +71,7 @@ class OpenChamberWebView(
     var onRenderGone: (String) -> Unit,
     var onOpenControlRoom: () -> Unit = {},
     var onNotice: (String) -> Unit = {},
+    var onProgressChanged: (Int) -> Unit = {},
     initialBackgroundColor: Int = DEFAULT_DARK_BG,
 ) : WebView(context) {
 
@@ -154,6 +156,13 @@ class OpenChamberWebView(
         }
 
         webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                super.onProgressChanged(view, newProgress)
+                if (!isDestroyed) {
+                    onProgressChanged(newProgress.coerceIn(0, 100))
+                }
+            }
+
             override fun onPermissionRequest(request: PermissionRequest?) {
                 // VoiceAvailability = false (AND-01): unconditionally deny microphone / camera requests.
                 request?.deny()
@@ -518,6 +527,44 @@ class OpenChamberWebView(
 
     fun updateThemeBackground(colorInt: Int) {
         if (!isDestroyed) setBackgroundColor(colorInt)
+    }
+
+    /**
+     * Dispatches a hardware-style coding key event (`Esc`, `Tab`, arrows, `/`, or `Ctrl+C/D/L`)
+     * directly into the active WebView so terminal emulators (xterm.js) and editors respond natively.
+     */
+    fun dispatchAccessoryKey(keyCode: Int, ctrl: Boolean = false) {
+        if (isDestroyed) return
+        val now = SystemClock.uptimeMillis()
+        val metaState = if (ctrl) KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON else 0
+        val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, metaState)
+        val up = KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, metaState)
+        runCatching {
+            requestFocus()
+            dispatchKeyEvent(down)
+            dispatchKeyEvent(up)
+        }
+    }
+
+    /**
+     * Inserts literal text (such as `/`) into the currently focused input or dispatches its JS
+     * keydown/input/keyup events so terminal views also capture it reliably.
+     */
+    fun dispatchAccessorySlash() {
+        if (isDestroyed) return
+        runCatching {
+            requestFocus()
+            val now = SystemClock.uptimeMillis()
+            val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SLASH, 0, 0)
+            val up = KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SLASH, 0, 0)
+            val handled = dispatchKeyEvent(down) && dispatchKeyEvent(up)
+            if (!handled) {
+                evaluateJavascript(
+                    "(function(){var el=document.activeElement;if(el&&typeof el.value==='string'&&el.selectionStart!=null){var s=el.selectionStart,e=el.selectionEnd;el.value=el.value.slice(0,s)+'/'+el.value.slice(e);el.selectionStart=el.selectionEnd=s+1;el.dispatchEvent(new Event('input',{bubbles:true}));}else{document.execCommand&&document.execCommand('insertText',false,'/');}})()",
+                    null,
+                )
+            }
+        }
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
