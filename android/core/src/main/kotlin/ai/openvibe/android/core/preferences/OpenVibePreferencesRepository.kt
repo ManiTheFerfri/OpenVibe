@@ -72,6 +72,7 @@ data class OpenVibePreferences(
     val enableOtherProviders: Boolean = false,
     val showPaidZenModels: Boolean = false,
     val zenModelVisibilityPending: Boolean = true,
+    val zenHiddenBaselineHash: String? = null,
 )
 
 /**
@@ -125,8 +126,17 @@ class OpenVibePreferencesRepository(
             enableOtherProviders = prefs[KEY_ENABLE_OTHER_PROVIDERS] ?: false,
             showPaidZenModels = showPaidZenModels,
             // Older installs only tracked the initial free-only seed. Preserve subsequent manual choices.
-            zenModelVisibilityPending = prefs[KEY_ZEN_MODEL_VISIBILITY_PENDING]
-                ?: (!showPaidZenModels && prefs[KEY_FREE_ZEN_MODELS_SEEDED] != true),
+            // Also detect a downgrade/re-upgrade where an older build toggled free-only while stopped
+            // (clearing pref_free_zen_models_seeded without touching the newer pending flag).
+            zenModelVisibilityPending = when {
+                prefs[KEY_ZEN_MODEL_VISIBILITY_PENDING] == true -> true
+                prefs[KEY_ZEN_MODEL_VISIBILITY_PENDING] == false &&
+                    !showPaidZenModels &&
+                    prefs[KEY_FREE_ZEN_MODELS_SEEDED] == false -> true
+                prefs[KEY_ZEN_MODEL_VISIBILITY_PENDING] != null -> false
+                else -> !showPaidZenModels && prefs[KEY_FREE_ZEN_MODELS_SEEDED] != true
+            },
+            zenHiddenBaselineHash = prefs[KEY_ZEN_HIDDEN_BASELINE_HASH],
         )
     }
 
@@ -208,10 +218,15 @@ class OpenVibePreferencesRepository(
         dataStore.edit { it[KEY_ENABLE_OTHER_PROVIDERS] = enabled }
     }
 
-    suspend fun setShowPaidZenModels(showPaid: Boolean) {
+    suspend fun setShowPaidZenModels(showPaid: Boolean, hiddenBaselineHash: String? = null) {
         dataStore.edit {
             it[KEY_SHOW_PAID_ZEN_MODELS] = showPaid
             it[KEY_ZEN_MODEL_VISIBILITY_PENDING] = true
+            if (hiddenBaselineHash != null) {
+                it[KEY_ZEN_HIDDEN_BASELINE_HASH] = hiddenBaselineHash
+            } else {
+                it.remove(KEY_ZEN_HIDDEN_BASELINE_HASH)
+            }
         }
     }
 
@@ -219,6 +234,10 @@ class OpenVibePreferencesRepository(
         dataStore.edit {
             if ((it[KEY_SHOW_PAID_ZEN_MODELS] ?: false) == showPaid) {
                 it[KEY_ZEN_MODEL_VISIBILITY_PENDING] = false
+                it.remove(KEY_ZEN_HIDDEN_BASELINE_HASH)
+                if (!showPaid) {
+                    it[KEY_FREE_ZEN_MODELS_SEEDED] = true
+                }
             }
         }
     }
@@ -274,6 +293,7 @@ class OpenVibePreferencesRepository(
         private val KEY_ENABLE_OTHER_PROVIDERS = booleanPreferencesKey("pref_enable_other_providers")
         private val KEY_SHOW_PAID_ZEN_MODELS = booleanPreferencesKey("pref_show_paid_zen_models")
         private val KEY_ZEN_MODEL_VISIBILITY_PENDING = booleanPreferencesKey("pref_zen_model_visibility_pending")
+        private val KEY_ZEN_HIDDEN_BASELINE_HASH = stringPreferencesKey("pref_zen_hidden_baseline_hash")
         private val KEY_FREE_ZEN_MODELS_SEEDED = booleanPreferencesKey("pref_free_zen_models_seeded")
 
         override val liveValue: OpenVibePreferencesRepository by lazy {
