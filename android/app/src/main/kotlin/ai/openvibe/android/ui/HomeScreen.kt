@@ -2,6 +2,9 @@
 package ai.openvibe.android.ui
 
 import ai.opencode.app.R
+import ai.opencode.core.dependencies.dependency
+import ai.opencode.core.haptics.Haptic
+import ai.opencode.core.haptics.HapticsClient
 import ai.opencode.core.ui.LtrCodeSubtree
 import ai.opencode.core.ui.OpenCodeAlertDialog
 import ai.opencode.core.ui.OpenCodeFonts
@@ -57,8 +60,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -104,7 +105,7 @@ fun HomeScreen(
     onLogsExpandedChanged: (Boolean) -> Unit = {},
 ) {
     val colors = OpenCodeTheme.colors
-    val haptics = LocalHapticFeedback.current
+    val haptics = remember { dependency(HapticsClient) }
     val layoutDir = LocalLayoutDirection.current
     val activeLabel = stringResource(R.string.openvibe_state_active)
 
@@ -206,7 +207,7 @@ fun HomeScreen(
                         bootstrapState is BootstrapUiState.Verifying
                     Button(
                         onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            haptics.play(Haptic.lightTap)
                             if (canOpen) onOpenLocalChamber() else onRestartEngine()
                         },
                         enabled = canOpen || !isStarting,
@@ -246,7 +247,7 @@ fun HomeScreen(
                         if (serverState is OpenChamberServerState.Running || serverState is OpenChamberServerState.Starting) {
                             OutlinedButton(
                                 onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.play(Haptic.lightTap)
                                     onRestartEngine()
                                 },
                                 modifier = Modifier.heightIn(min = 48.dp),
@@ -260,7 +261,7 @@ fun HomeScreen(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.play(Haptic.lightTap)
                                     onStopEngine()
                                 },
                                 modifier = Modifier.heightIn(min = 48.dp),
@@ -310,7 +311,7 @@ fun HomeScreen(
                                 ) {
                                     TextButton(
                                         onClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            haptics.play(Haptic.lightTap)
                                             onCopyLogs()
                                         },
                                         modifier = Modifier.heightIn(min = 48.dp),

@@ -2,6 +2,9 @@
 package ai.openvibe.android.ui
 
 import ai.opencode.app.R
+import ai.opencode.core.dependencies.dependency
+import ai.opencode.core.haptics.Haptic
+import ai.opencode.core.haptics.HapticsClient
 import ai.opencode.core.ui.LtrCodeSubtree
 import ai.opencode.core.ui.OpenCodeFonts
 import ai.opencode.core.ui.OpenCodeIcon
@@ -85,9 +88,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -187,7 +188,7 @@ fun WebScreen(
 ) {
     val context = LocalContext.current
     val hostView = LocalView.current
-    val haptics = LocalHapticFeedback.current
+    val haptics = remember { dependency(HapticsClient) }
     val layoutDir = LocalLayoutDirection.current
     val colors = OpenCodeTheme.colors
 
@@ -477,7 +478,7 @@ fun WebScreen(
                 modifier = Modifier
                     .size(48.dp)
                     .clickable(role = Role.Button) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.play(Haptic.lightTap)
                         onNavigateHome()
                     }
                     .semantics { contentDescription = backDesc },
@@ -510,7 +511,7 @@ fun WebScreen(
                     .weight(1f)
                     .heightIn(min = 48.dp)
                     .clickable(role = Role.Button) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.play(Haptic.lightTap)
                         if (target is ChamberTarget.Local) onPickPhoneFolder() else onNavigateHome()
                     },
                 contentAlignment = Alignment.CenterStart,
@@ -554,7 +555,7 @@ fun WebScreen(
                 modifier = Modifier
                     .size(48.dp)
                     .clickable(role = Role.Button) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.play(Haptic.lightTap)
                         reloadNonce++
                     }
                     .semantics { contentDescription = reloadDesc },
@@ -574,7 +575,7 @@ fun WebScreen(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clickable(role = Role.Button) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            haptics.play(Haptic.lightTap)
                             menuExpanded = true
                         }
                         .padding(horizontal = 2.dp)
@@ -641,7 +642,7 @@ fun WebScreen(
                             text = { Text(stringResource(R.string.openvibe_web_menu_copy_logs)) },
                             onClick = {
                                 menuExpanded = false
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.play(Haptic.lightTap)
                                 onCopyLogs()
                             },
                         )
@@ -657,7 +658,7 @@ fun WebScreen(
                         text = { Text(stringResource(R.string.openvibe_web_menu_reload)) },
                         onClick = {
                             menuExpanded = false
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            haptics.play(Haptic.lightTap)
                             reloadNonce++
                         },
                     )
@@ -810,7 +811,7 @@ fun WebScreen(
                                 ) {
                                     Button(
                                         onClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            haptics.play(Haptic.lightTap)
                                             onRestartLocalEngine()
                                         },
                                         modifier = Modifier.heightIn(min = 48.dp),
@@ -819,7 +820,7 @@ fun WebScreen(
                                     }
                                     OutlinedButton(
                                         onClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            haptics.play(Haptic.lightTap)
                                             copyPlainText(context, "OpenVibe Error", localState.message)
                                             onNotice(errorCopiedMsg)
                                         },
@@ -848,7 +849,7 @@ fun WebScreen(
                                 ) {
                                     Button(
                                         onClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            haptics.play(Haptic.lightTap)
                                             onRestartLocalEngine()
                                         },
                                         modifier = Modifier.heightIn(min = 48.dp),
@@ -928,7 +929,7 @@ fun WebScreen(
                             ) {
                                 Button(
                                     onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        haptics.play(Haptic.lightTap)
                                         errorState = null
                                         reloadNonce++
                                     },
@@ -938,7 +939,7 @@ fun WebScreen(
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        haptics.play(Haptic.lightTap)
                                         copyPlainText(context, "OpenVibe Error", errText)
                                         onNotice(errorCopiedMsg)
                                     },
@@ -1018,7 +1019,7 @@ fun WebScreen(
                         AccessoryKeyButton(
                             label = "Esc",
                             onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.play(Haptic.lightTap)
                                 activeSlot?.webView?.dispatchAccessoryKey(KeyEvent.KEYCODE_ESCAPE, ctrl = ctrlLatched)
                                 ctrlLatched = false
                             },
@@ -1026,7 +1027,7 @@ fun WebScreen(
                         AccessoryKeyButton(
                             label = "Tab",
                             onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.play(Haptic.lightTap)
                                 activeSlot?.webView?.dispatchAccessoryKey(KeyEvent.KEYCODE_TAB, ctrl = ctrlLatched)
                                 ctrlLatched = false
                             },
@@ -1036,7 +1037,7 @@ fun WebScreen(
                             active = ctrlLatched,
                             stateDesc = if (ctrlLatched) ctrlActiveDesc else ctrlInactiveDesc,
                             onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.play(Haptic.lightTap)
                                 ctrlLatched = !ctrlLatched
                             },
                         )
@@ -1044,7 +1045,7 @@ fun WebScreen(
                             AccessoryKeyButton(
                                 label = "^C",
                                 onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.play(Haptic.lightTap)
                                     activeSlot?.webView?.dispatchAccessoryKey(KeyEvent.KEYCODE_C, ctrl = true)
                                     ctrlLatched = false
                                 },
@@ -1052,7 +1053,7 @@ fun WebScreen(
                             AccessoryKeyButton(
                                 label = "^D",
                                 onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.play(Haptic.lightTap)
                                     activeSlot?.webView?.dispatchAccessoryKey(KeyEvent.KEYCODE_D, ctrl = true)
                                     ctrlLatched = false
                                 },
@@ -1060,7 +1061,7 @@ fun WebScreen(
                             AccessoryKeyButton(
                                 label = "^L",
                                 onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.play(Haptic.lightTap)
                                     activeSlot?.webView?.dispatchAccessoryKey(KeyEvent.KEYCODE_L, ctrl = true)
                                     ctrlLatched = false
                                 },
@@ -1070,7 +1071,7 @@ fun WebScreen(
                             label = "↑",
                             contentDesc = upDesc,
                             onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.play(Haptic.lightTap)
                                 activeSlot?.webView?.dispatchAccessoryKey(KeyEvent.KEYCODE_DPAD_UP, ctrl = ctrlLatched)
                                 ctrlLatched = false
                             },
@@ -1079,7 +1080,7 @@ fun WebScreen(
                             label = "↓",
                             contentDesc = downDesc,
                             onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.play(Haptic.lightTap)
                                 activeSlot?.webView?.dispatchAccessoryKey(KeyEvent.KEYCODE_DPAD_DOWN, ctrl = ctrlLatched)
                                 ctrlLatched = false
                             },
@@ -1088,7 +1089,7 @@ fun WebScreen(
                             label = "/",
                             contentDesc = slashDesc,
                             onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.play(Haptic.lightTap)
                                 if (ctrlLatched) {
                                     activeSlot?.webView?.dispatchAccessoryKey(KeyEvent.KEYCODE_SLASH, ctrl = true)
                                     ctrlLatched = false
