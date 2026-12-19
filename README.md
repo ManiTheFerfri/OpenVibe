@@ -143,7 +143,7 @@ openssl dgst -sha256 -verify openvibe_release_pub.der -keyform DER \
 | Original OpenVibe source code (`ai.openvibe.*`, `rootfs-builder/` scripts & patches) | [Apache License 2.0](LICENSE) (includes explicit patent grant) |
 | Documentation & original project configuration/templates | [Apache License 2.0](LICENSE) |
 | Project name, logos, and `ai.openvibe.android` app identity | [TRADEMARKS.md](TRADEMARKS.md) |
-| Bundled third-party runtimes, binaries, Debian packages, fonts & libraries | [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) & release `openvibe-<version>-sbom.cdx.json` |
+| Bundled third-party runtimes, binaries, Debian packages, fonts & libraries | [NOTICE](NOTICE), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) & release `openvibe-<version>-sbom.cdx.json` + `openvibe-<version>-gpl-sources.tar.gz` |
 | Contributions, DCO (`Signed-off-by`) & SPDX headers | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Vulnerability disclosure | [SECURITY.md](SECURITY.md) |
 | Community standards | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) |

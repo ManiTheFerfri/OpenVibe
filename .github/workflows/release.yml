@@ -740,7 +740,47 @@ jobs:
           print(f"Wrote {sbom_out} with {len(components)} components")
           PY
 
-          (cd dist && sha256sum "$ARM64_NAME" "$X64_NAME" "$SBOM_NAME" manifest.json manifest.json.sig > SHA256SUMS.txt)
+          GPL_SOURCES_NAME="openvibe-${VERSION_NAME}-gpl-sources.tar.gz"
+          export GPL_SOURCES_NAME
+          PROOT_COMMIT="313522956f1b189a231ae26e06b345c323eb8f44"
+          PROOT_SHA256="06910966d9435c7ca8b4e12d17f7064adedb8128f693249a3e5cf83d7f28f130"
+          TALLOC_VER="2.4.3"
+          TALLOC_SHA256="dc46c40b9f46bb34dd97fe41f548b0e8b247b77a918576733c528e83abd854dd"
+          JLATEX_COMMIT="cc2a83dcf695028b5588f91a90734d94eb5bd02b"
+          JLATEX_SHA256="b05a856e88be918d1b45881f7bff36c21c2dbf7aa462c191387d570c15eff80c"
+
+          GPL_STAGE="$(mktemp -d -t openvibe-gpl-sources-XXXXXX)"
+          trap 'rm -rf "$GPL_STAGE"' EXIT
+          mkdir -p "$GPL_STAGE/upstream" "$GPL_STAGE/openvibe-proot-build/native/proot-patches" "$GPL_STAGE/licenses"
+
+          curl -fsSL --retry 5 -o "$GPL_STAGE/upstream/proot-${PROOT_COMMIT}.tar.gz" \
+            "https://codeload.github.com/termux/proot/tar.gz/${PROOT_COMMIT}"
+          printf '%s  %s\n' "$PROOT_SHA256" "$GPL_STAGE/upstream/proot-${PROOT_COMMIT}.tar.gz" | sha256sum -c -
+
+          curl -fsSL --retry 5 -o "$GPL_STAGE/upstream/talloc-${TALLOC_VER}.tar.gz" \
+            "https://www.samba.org/ftp/talloc/talloc-${TALLOC_VER}.tar.gz"
+          printf '%s  %s\n' "$TALLOC_SHA256" "$GPL_STAGE/upstream/talloc-${TALLOC_VER}.tar.gz" | sha256sum -c -
+
+          curl -fsSL --retry 5 -o "$GPL_STAGE/upstream/jlatexmath-android-${JLATEX_COMMIT}.tar.gz" \
+            "https://codeload.github.com/noties/jlatexmath-android/tar.gz/${JLATEX_COMMIT}"
+          printf '%s  %s\n' "$JLATEX_SHA256" "$GPL_STAGE/upstream/jlatexmath-android-${JLATEX_COMMIT}.tar.gz" | sha256sum -c -
+
+          cp -a rootfs-builder/build_proot_ndk.py "$GPL_STAGE/openvibe-proot-build/"
+          cp -a rootfs-builder/native/proot-patches/. "$GPL_STAGE/openvibe-proot-build/native/proot-patches/"
+          cp -a NOTICE THIRD_PARTY_LICENSES.md "$GPL_STAGE/"
+          cp -a \
+            android/core/src/main/assets/licenses/GPL-2.0.txt \
+            android/core/src/main/assets/licenses/GPL-3.0.txt \
+            android/core/src/main/assets/licenses/LGPL-3.0.txt \
+            android/core/src/main/assets/licenses/jlatexmath-android-LICENSE.txt \
+            "$GPL_STAGE/licenses/"
+
+          tar --numeric-owner --owner=0 --group=0 --sort=name \
+            -C "$GPL_STAGE" -czf "dist/$GPL_SOURCES_NAME" .
+          rm -rf "$GPL_STAGE"
+          trap - EXIT
+
+          (cd dist && sha256sum "$ARM64_NAME" "$X64_NAME" "$SBOM_NAME" "$GPL_SOURCES_NAME" manifest.json manifest.json.sig > SHA256SUMS.txt)
 
           python3 - <<'PY'
           import os
@@ -751,6 +791,7 @@ jobs:
           arm64_name = os.environ["ARM64_NAME"]
           x64_name = os.environ["X64_NAME"]
           sbom_name = os.environ["SBOM_NAME"]
+          gpl_sources_name = os.environ["GPL_SOURCES_NAME"]
           notes = f"""## OpenVibe {version_name} ({version_code})
 
           ### Supported Device Architectures
@@ -762,6 +803,7 @@ jobs:
           ### Included Verification & Compliance Assets
           - `manifest.json` & `manifest.json.sig` (Detached ECDSA P-256 update manifest)
           - `{sbom_name}` (CycloneDX 1.5 JSON software bill of materials)
+          - `{gpl_sources_name}` (Corresponding source bundle for PRoot, Samba `talloc`, and `jlatexmath-android`, plus patches and GPL/LGPL license texts)
           - `SHA256SUMS.txt` (Artifact SHA-256 checksums)
           """
           Path("dist/release-notes.md").write_text("\n".join(line.lstrip() for line in notes.splitlines()) + "\n", encoding="utf-8")
@@ -771,6 +813,7 @@ jobs:
             echo "arm64_name=$ARM64_NAME"
             echo "x64_name=$X64_NAME"
             echo "sbom_name=$SBOM_NAME"
+            echo "gpl_sources_name=$GPL_SOURCES_NAME"
           } >> "$GITHUB_OUTPUT"
 
       - name: Clean up temporary signing keys
@@ -788,6 +831,7 @@ jobs:
             dist/${{ steps.pkg.outputs.arm64_name }}
             dist/${{ steps.pkg.outputs.x64_name }}
             dist/${{ steps.pkg.outputs.sbom_name }}
+            dist/${{ steps.pkg.outputs.gpl_sources_name }}
             dist/manifest.json
             dist/manifest.json.sig
             dist/SHA256SUMS.txt

@@ -12,16 +12,17 @@ Defined in [rootfs-builder/build_rootfs.sh](rootfs-builder/build_rootfs.sh) and 
 
 | Component | Version / Pin | License | Upstream / Source & Notes |
 |---|---|---|---|
-| **PRoot** (`libproot.so`, `libproot_loader.so`) | `termux/proot v5.1.107.105` (`3135229`) | `GPL-2.0-or-later` | [termux/proot](https://github.com/termux/proot). Built with local patches in [rootfs-builder/native/proot-patches/](rootfs-builder/native/proot-patches/) (`0001-16kb-loader-and-ndk-cross-build.patch`, `0002-erofs-ro-config-guard.patch`). |
-| **talloc** (statically linked into `libproot.so`) | `2.4.3` | `LGPL-3.0-or-later` | [Samba talloc](https://talloc.samba.org/). Combined under GPL-3.0-compatible terms permitted by PRoot's "or any later version" clause. |
+| **PRoot** (`libproot.so`, `libproot_loader.so`) | `termux/proot v5.1.107.105` (`313522956f1b189a231ae26e06b345c323eb8f44`) | `GPL-2.0-or-later` (combined `libproot.so` redistributed under `GPL-3.0-or-later`) | [termux/proot](https://github.com/termux/proot). Built with local patches in [rootfs-builder/native/proot-patches/](rootfs-builder/native/proot-patches/) (`0001-16kb-loader-and-ndk-cross-build.patch`, `0002-erofs-ro-config-guard.patch`). Texts: [GPL-2.0.txt](android/core/src/main/assets/licenses/GPL-2.0.txt), [GPL-3.0.txt](android/core/src/main/assets/licenses/GPL-3.0.txt). |
+| **talloc** (statically linked into `libproot.so`) | `2.4.3` | `LGPL-3.0-or-later` | [Samba talloc](https://talloc.samba.org/). Combined with PRoot under GPL-3.0-or-later terms permitted by PRoot's "or any later version" clause. Text: [LGPL-3.0.txt](android/core/src/main/assets/licenses/LGPL-3.0.txt). |
 | **OpenCode** | `2.5.1` | `MIT` | [anomalyco/opencode](https://github.com/anomalyco/opencode). Precompiled Linux binary (`arm64` / `x64`). |
-| **OpenChamber Web** (`@openchamber/web`) | `2.10.2` | `MIT` | [openchamber/openchamber](https://github.com/openchamber/openchamber). Installed with transitive npm dependencies during rootfs build. |
-| **Node.js** | `24.24.0` | `MIT` | [nodejs/node](https://github.com/nodejs/node). Includes upstream bundled components listed in Node.js's `LICENSE` file. |
+| **OpenChamber Web** (`@openchamber/web`) | `2.10.2` | `MIT` | [openchamber/openchamber](https://github.com/openchamber/openchamber). Installed with transitive npm dependencies during rootfs build; `LICENSE*`/`NOTICE*`/`COPYING*` files are retained during trimming. |
+| **Node.js** | `24.24.0` | `MIT` core + bundled third-party deps (`NOASSERTION` in SBOM) | [nodejs/node](https://github.com/nodejs/node). Includes V8 (`BSD-3-Clause`), OpenSSL (`Apache-2.0`), libuv (`MIT`), etc. Upstream `LICENSE` is retained at `/usr/local/share/licenses/nodejs/LICENSE` in newly built rootfs archives. |
 | **Debian 13 (`trixie`) minbase packages** | Suite `trixie` (`deb.debian.org/debian`) | Various (`GPL`, `LGPL`, `MIT`, `BSD`, `Apache-2.0`, etc.) | Package set in `build_rootfs.sh`: `bash`, `dash`, `coreutils`, `findutils`, `grep`, `sed`, `gawk`, `diffutils`, `patch`, `git`, `openssh-client`, `curl`, `ca-certificates`, `ripgrep`, `fd-find`, `jq`, `sqlite3`, `tar`, `gzip`, `xz-utils`, `zstd`, `unzip`, `python3-minimal`, `python3-pip`, plus transitive dependencies. |
 
 ### Corresponding Source Notice (`GPL` / `LGPL`)
-- **PRoot & Patches:** The pinned upstream revision (`termux/proot` commit `3135229`) and OpenVibe's exact modifications (`rootfs-builder/native/proot-patches/`) plus build script (`rootfs-builder/build_proot_ndk.py`) are published in this repository.
-- **Debian Rootfs Copyrights:** `build_rootfs.sh` currently strips `/usr/share/doc/` (including `/usr/share/doc/*/copyright`) to minimize APK size. Upstream sources for every Debian `trixie` package remain available from `https://sources.debian.org/` and `deb.debian.org/debian`. If you redistribute binaries in a setting requiring embedded package copyright texts, modify `build_rootfs.sh` to retain `/usr/share/doc/*/copyright`.
+- **PRoot, `talloc`, & `jlatexmath-android`:** Starting with the next release build, each official GitHub Release attaches `openvibe-<version>-gpl-sources.tar.gz` containing the SHA-256-verified upstream source tarballs (`termux/proot@313522956f1b189a231ae26e06b345c323eb8f44`, `talloc-2.4.3.tar.gz`, `noties/jlatexmath-android@cc2a83dcf695028b5588f91a90734d94eb5bd02b`), OpenVibe's exact modifications (`rootfs-builder/native/proot-patches/`), `rootfs-builder/build_proot_ndk.py`, and the bundled GPL/LGPL license texts.
+- **Process Boundary (PRoot):** `libproot.so` and `libproot_loader.so` are executed as separate OS processes via `exec` (mere aggregation) and are not linked into OpenVibe's Apache-2.0 Kotlin/Compose code.
+- **Debian Rootfs Copyrights:** `build_rootfs.sh` now retains `/usr/share/doc/*/copyright` (and depth-1 doc-dir symlinks) while stripping other docs, changelogs, manpages, and examples. Upstream sources for Debian `trixie` packages remain available from `https://sources.debian.org/` and `deb.debian.org/debian`. *(Local rootfs archives built prior to this change must be rebuilt via `./rootfs-builder/build_rootfs.sh all` on Linux/WSL 2 to include the retained copyright files; release CI rebuilds automatically when `rootfs-builder/**` changes.)*
 
 ---
 
@@ -29,7 +30,7 @@ Defined in [rootfs-builder/build_rootfs.sh](rootfs-builder/build_rootfs.sh) and 
 
 | Component | Version | License | License File in Repo |
 |---|---|---|---|
-| **OpenCode Mobile** (base Android scaffold) | Upstream fork | `MIT` | [anomalyco/opencode-mobile](https://github.com/anomalyco/opencode-mobile) |
+| **OpenCode Mobile** (base Android scaffold) | Upstream fork | `MIT` | [opencode-mobile-MIT.txt](android/core/src/main/assets/licenses/opencode-mobile-MIT.txt) ([anomalyco/opencode-mobile](https://github.com/anomalyco/opencode-mobile)) |
 | **Inter** (font) | Bundled | `OFL-1.1` | [Inter-OFL.txt](android/core/src/main/assets/licenses/Inter-OFL.txt) |
 | **OpenMono** (font) | Bundled | `OFL-1.1` | [OpenMono-OFL.txt](android/core/src/main/assets/licenses/OpenMono-OFL.txt) |
 | **Pele** (Mermaid renderer) | `1.7.0` | `MIT` | [LICENSE-pele.txt](android/feature/media/src/main/assets/mermaid/LICENSE-pele.txt) |
@@ -52,7 +53,7 @@ Pinned in [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml)
 | Apache Commons Compress | `1.28.0` | `Apache-2.0` |
 | Stream WebRTC Android (`io.getstream:stream-webrtc-android`) | `1.3.10` | `Apache-2.0` |
 | `zstd-jni` (`com.github.luben:zstd-jni`) | `1.6.0-2` | `BSD-2-Clause` |
-| `jlatexmath-android` (`ru.noties:jlatexmath-android`) | `0.2.0` | `GPL-2.0-or-later WITH Classpath-exception-2.0` |
+| `jlatexmath-android` (`ru.noties:jlatexmath-android`) | `0.2.0` | `GPL-2.0-or-later WITH Classpath-exception-2.0` (see [jlatexmath-android-LICENSE.txt](android/core/src/main/assets/licenses/jlatexmath-android-LICENSE.txt), [GPL-2.0.txt](android/core/src/main/assets/licenses/GPL-2.0.txt); bundled math fonts carry their own licenses; source included in `openvibe-<version>-gpl-sources.tar.gz`) |
 | Robolectric (test only) | `4.18.1` | `MIT` |
 | Turbine (test only) | `1.2.1` | `Apache-2.0` |
 | JUnit 4 (test only) | `4.13.2` | `EPL-1.0` |

@@ -1,0 +1,75 @@
+OpenVibe
+Copyright 2026 Mani Keikhosravi
+
+OpenVibe's original source code (including ai.openvibe.* packages,
+rootfs-builder/ scripts, overlay files, and patches) is licensed under the
+Apache License, Version 2.0 (see LICENSE).
+
+This product includes third-party software redistributed under their own
+respective license terms. See THIRD_PARTY_LICENSES.md for the full inventory
+and android/core/src/main/assets/licenses/ for bundled license texts.
+
+-------------------------------------------------------------------------------
+1. anomalyco/opencode-mobile (MIT License)
+-------------------------------------------------------------------------------
+Portions of this repository (including the inherited ai.opencode.* Android
+modules and design system scaffold) are derived from anomalyco/opencode-mobile,
+licensed under the MIT License:
+  Copyright (c) 2026 Anomaly
+Full text: android/core/src/main/assets/licenses/opencode-mobile-MIT.txt
+
+-------------------------------------------------------------------------------
+2. PRoot + statically linked Samba talloc (GPL-3.0-or-later combined)
+-------------------------------------------------------------------------------
+OpenVibe bundles compiled libproot.so and libproot_loader.so binaries built
+from:
+  - termux/proot v5.1.107.105 (commit 313522956f1b189a231ae26e06b345c323eb8f44)
+    License: GPL-2.0-or-later
+  - Samba talloc 2.4.3 (statically linked into libproot.so)
+    License: LGPL-3.0-or-later
+  - OpenVibe patches: rootfs-builder/native/proot-patches/
+  - Build script: rootfs-builder/build_proot_ndk.py
+
+Because libproot.so statically links LGPL-3.0-or-later talloc, the combined
+libproot.so binary is redistributed under GPL-3.0-or-later terms (permitted by
+PRoot's "or any later version" clause). Full license texts are bundled at:
+  android/core/src/main/assets/licenses/GPL-2.0.txt
+  android/core/src/main/assets/licenses/GPL-3.0.txt
+  android/core/src/main/assets/licenses/LGPL-3.0.txt
+
+libproot.so and libproot_loader.so are invoked as separate OS processes via
+exec and remain separate works from OpenVibe's Apache-2.0 Kotlin/Compose code.
+
+Corresponding source (exact pinned upstream source tarballs, patches, and
+build script) is attached to each official GitHub Release as
+openvibe-<version>-gpl-sources.tar.gz.
+
+-------------------------------------------------------------------------------
+3. jlatexmath-android (GPL-2.0-or-later WITH Classpath-exception-2.0)
+-------------------------------------------------------------------------------
+OpenVibe depends on ru.noties:jlatexmath-android:0.2.0 (commit
+cc2a83dcf695028b5588f91a90734d94eb5bd02b) in the inherited :feature:transcript
+module. It is licensed under GPL-2.0-or-later WITH Classpath-exception-2.0 and
+contains bundled math fonts under their own licenses (see
+android/core/src/main/assets/licenses/jlatexmath-android-LICENSE.txt and
+android/core/src/main/assets/licenses/GPL-2.0.txt).
+
+Corresponding source for jlatexmath-android v0.2.0 is included in each
+official GitHub Release's openvibe-<version>-gpl-sources.tar.gz archive.
+
+-------------------------------------------------------------------------------
+4. Bundled guest runtime & Debian packages
+-------------------------------------------------------------------------------
+The bundled rootfs archive contains:
+  - Debian 13 (trixie) minbase packages: per-package copyright files are
+    retained at /usr/share/doc/*/copyright (effective on rootfs builds from
+    rootfs-builder/build_rootfs.sh onward).
+  - Node.js 24.24.0 (MIT core with bundled third-party components; upstream
+    LICENSE retained at /usr/local/share/licenses/nodejs/LICENSE in the rootfs).
+  - OpenCode 2.5.1 (MIT) — https://github.com/anomalyco/opencode
+  - @openchamber/web 2.10.2 (MIT) — https://github.com/openchamber/openchamber
+    (transitive npm LICENSE*/NOTICE*/COPYING* files retained during trimming).
+
+A CycloneDX 1.5 JSON SBOM (openvibe-<version>-sbom.cdx.json) listing Maven
+dependencies, native/guest runtimes, and exact dpkg package versions (from
+rootfs-<abi>.packages) is attached to each official GitHub Release.

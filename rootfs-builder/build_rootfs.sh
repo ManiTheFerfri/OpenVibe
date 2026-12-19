@@ -114,10 +114,15 @@ build_abi_rootfs() {
     --include="${include_pkgs}" \
     trixie "${stage}" "${DEBIAN_MIRROR}"
 
-  # Strip docs, manpages, info, locales, lintian, bug metadata, debconf backups, apt caches, logs, and __pycache__.
-  # (doc/man/locale could also be prevented at unpack time with --dpkgopt='path-exclude=/usr/share/doc/*'.)
+  # Strip docs (retaining /usr/share/doc/*/copyright and depth-1 doc symlinks), manpages, info, locales,
+  # lintian, bug metadata, debconf backups, apt caches, logs, and __pycache__.
+  if [[ -d "${stage}/usr/share/doc" ]]; then
+    find "${stage}/usr/share/doc" -mindepth 1 -maxdepth 1 -type f -delete
+    find "${stage}/usr/share/doc" -mindepth 2 -maxdepth 2 ! -type d ! -name 'copyright' -delete
+    find "${stage}/usr/share/doc" -mindepth 3 ! -type d -delete
+    find "${stage}/usr/share/doc" -mindepth 1 -depth -type d -empty -delete
+  fi
   rm -rf \
-    "${stage}/usr/share/doc/"* \
     "${stage}/usr/share/man/"* \
     "${stage}/usr/share/info/"* \
     "${stage}/usr/share/locale/"* \
@@ -194,6 +199,10 @@ build_abi_rootfs() {
   tar -xJf "${DOWNLOAD_DIR}/${node_txz}" -C "${node_tmp}" --strip-components=1
   cp -a "${node_tmp}/bin/." "${stage}/usr/local/bin/"
   cp -a "${node_tmp}/lib/." "${stage}/usr/local/lib/"
+  if [[ -f "${node_tmp}/LICENSE" ]]; then
+    mkdir -p "${stage}/usr/local/share/licenses/nodejs"
+    cp -a "${node_tmp}/LICENSE" "${stage}/usr/local/share/licenses/nodejs/LICENSE"
+  fi
   rm -rf "${node_tmp}" "${stage}/usr/local/lib/node_modules/corepack" "${stage}/usr/local/bin/corepack"
   chmod 0755 "${stage}/usr/local/bin/node"
   # Strip debug/symbol tables from Node.js (~19 MiB raw saved; preserves .dynsym for dynamic linking).
@@ -237,7 +246,7 @@ build_abi_rootfs() {
   find "${nm_dir}" -type f \( \
     -name '*.map' -o \
     -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o \
-    -name '*.md' -o -name '*.markdown' \
+    \( \( -name '*.md' -o -name '*.markdown' \) ! -iname 'LICENSE*' ! -iname 'NOTICE*' ! -iname 'COPYING*' \) \
   \) -delete
   find "${nm_dir}" -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.mts' \) \
     ! -path '*/@openchamber/sdk/scripts/*' -delete
