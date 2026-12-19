@@ -1,6 +1,10 @@
 // Loaded via NODE_OPTIONS=--require /opt/openvibe/android-shim.cjs.
-// On Android SELinux blocks netlink uv_interface_addresses (os.networkInterfaces) with EACCES,
-// which crashes @openchamber/web at startup. Fall back safely to a loopback-only interface list.
+// 1. On Android SELinux blocks netlink uv_interface_addresses (os.networkInterfaces) with EACCES,
+//    which crashes @openchamber/web at startup. Fall back safely to a loopback-only interface list.
+// 2. On Android, process.kill(pid, 0) throws EPERM when a stale PID recorded in OpenChamber's
+//    managed-opencode registry is reused by another UID, while /proc/<pid>/stat returns EACCES.
+//    Because app-owned OpenCode/OpenChamber processes always share the app UID, EPERM on a
+//    signal-0 liveness probe strictly means the original process is gone; translate it to ESRCH.
 'use strict';
 
 const os = require('os');
@@ -55,6 +59,32 @@ if (typeof originalNetworkInterfaces === 'function') {
           },
         ],
       };
+    }
+  };
+}
+
+const originalProcessKill = process.kill;
+if (typeof originalProcessKill === 'function') {
+  process.kill = function kill(pid, signal = 'SIGTERM') {
+    try {
+      return originalProcessKill.call(this, pid, signal);
+    } catch (err) {
+      if (
+        signal === 0 &&
+        typeof pid === 'number' &&
+        Number.isInteger(pid) &&
+        pid > 0 &&
+        err &&
+        typeof err === 'object' &&
+        err.code === 'EPERM'
+      ) {
+        const esrch = new Error(`kill ESRCH ${pid}`);
+        esrch.code = 'ESRCH';
+        esrch.errno = -3;
+        esrch.syscall = 'kill';
+        throw esrch;
+      }
+      throw err;
     }
   };
 }

@@ -260,6 +260,7 @@ class OpenChamberServerManager(
     private val oomOrCrashCount = AtomicInteger(0)
     private val activeStartJob = AtomicReference<Job?>(null)
     private val startGeneration = AtomicLong(0L)
+    private val openCodeUnhealthySinceElapsedMs = AtomicLong(0L)
 
     @Volatile
     private var explicitStopRequested = false
@@ -283,7 +284,17 @@ class OpenChamberServerManager(
                     if (liveHealth?.statusOk == true &&
                         (cur.serverId.isEmpty() || liveHealth.serverId.isEmpty() || cur.serverId == liveHealth.serverId)
                     ) {
-                        return@withLock Result.success(cur.copy(opencodeReady = liveHealth.isOpenCodeReady))
+                        val nowElapsedMs = clock.elapsedRealtime()
+                        if (liveHealth.isOpenCodeReady) {
+                            openCodeUnhealthySinceElapsedMs.set(0L)
+                            return@withLock Result.success(cur.copy(opencodeReady = true))
+                        }
+                        val unhealthySince = openCodeUnhealthySinceElapsedMs.get()
+                        val stuckTooLong = unhealthySince > 0L && (nowElapsedMs - unhealthySince) >= OPENCODE_STUCK_REUSE_THRESHOLD_MS
+                        if (!stuckTooLong) {
+                            return@withLock Result.success(cur.copy(opencodeReady = false))
+                        }
+                        appendLogLine("[OpenVibe] OpenCode remained unresponsive; restarting local engine...")
                     }
                 }
                 startLocked(config)
@@ -319,6 +330,7 @@ class OpenChamberServerManager(
         try {
             stopLocked(reapOrphans = false)
             synchronized(recentLogs) { recentLogs.clear() }
+            openCodeUnhealthySinceElapsedMs.set(0L)
             explicitStopRequested = false
             _state.value = OpenChamberServerState.Starting(
                 stage = "Starting OpenChamber & OpenCode engine...",
@@ -334,6 +346,15 @@ class OpenChamberServerManager(
 
             // Reap any leftover orphan PRoot/OpenChamber processes from an ungraceful previous kill (single scan)
             runCatching { processScanner.reapOrphanedDaemons(waitMs = 500L) }
+            // Clear stale OpenChamber managed-opencode PID registry files after reaping owned daemons
+            // so Android PID reuse across UIDs cannot make recoverOrphanedProcess() fail with EPERM/EACCES.
+            val staleRegistryDir = File(filesDir, "runtime/guest_home")
+            if (!SafeGuestFileIo.isSymbolicLink(staleRegistryDir)) {
+                val cleared = clearStaleOpenChamberManagedRegistry(staleRegistryDir)
+                if (cleared > 0) {
+                    appendLogLine("[OpenVibe] Cleared $cleared stale OpenChamber managed-opencode registry record(s)")
+                }
+            }
 
             val prefs = preferencesRepository.current()
             var seccompCompat = prefs.prootDisableSeccompCompat
@@ -461,6 +482,11 @@ class OpenChamberServerManager(
                         instanceId = UUID.randomUUID().toString(),
                     )
                     _state.value = running
+                    if (running.opencodeReady) {
+                        openCodeUnhealthySinceElapsedMs.set(0L)
+                    } else {
+                        openCodeUnhealthySinceElapsedMs.compareAndSet(0L, clock.elapsedRealtime())
+                    }
                     lifecycleRepository?.transitionState(EngineRuntimeState.READY_IDLE) {
                         it.copy(
                             activeProjectUuid = spec.guestWorkDir,
@@ -592,6 +618,13 @@ class OpenChamberServerManager(
                 }
                 if (health.isOpenCodeReady != lastOpenCodeReady) {
                     lastOpenCodeReady = health.isOpenCodeReady
+                    if (health.isOpenCodeReady) {
+                        openCodeUnhealthySinceElapsedMs.set(0L)
+                        appendLogLine("[OpenVibe] OpenCode is responding again.")
+                    } else {
+                        openCodeUnhealthySinceElapsedMs.compareAndSet(0L, clock.elapsedRealtime())
+                        appendLogLine("[OpenVibe] OpenCode stopped responding; OpenChamber is attempting recovery...")
+                    }
                     val cur = _state.value
                     if (cur is OpenChamberServerState.Running && cur.port == spec.port) {
                         _state.value = cur.copy(
@@ -606,9 +639,49 @@ class OpenChamberServerManager(
                             }
                         }
                     }
+                } else if (!health.isOpenCodeReady) {
+                    openCodeUnhealthySinceElapsedMs.compareAndSet(0L, clock.elapsedRealtime())
                 }
             }
         }
+    }
+
+    private fun appendLogLine(line: String) {
+        synchronized(recentLogs) {
+            if (recentLogs.size >= MAX_LOG_LINES) recentLogs.removeFirst()
+            recentLogs.addLast(line)
+        }
+    }
+
+    internal fun clearStaleOpenChamberManagedRegistry(guestHomeDir: File): Int {
+        val managedRoot = File(guestHomeDir, ".config/openchamber/managed-opencode")
+        if (!managedRoot.exists()) return 0
+        // Refuse symlinked ancestors anywhere between guestHomeDir and managed-opencode.
+        var cursor: File? = managedRoot
+        while (cursor != null && cursor != guestHomeDir) {
+            if (SafeGuestFileIo.isSymbolicLink(cursor)) return 0
+            cursor = cursor.parentFile
+        }
+        if (SafeGuestFileIo.isSymbolicLink(guestHomeDir) || !managedRoot.isDirectory) return 0
+
+        var removed = 0
+        val stack = ArrayDeque<File>()
+        stack.addLast(managedRoot)
+        while (stack.isNotEmpty()) {
+            val dir = stack.removeLast()
+            val children = dir.listFiles() ?: continue
+            for (child in children) {
+                if (SafeGuestFileIo.isSymbolicLink(child)) continue
+                if (child.isDirectory) {
+                    stack.addLast(child)
+                } else if (child.isFile && (child.name.endsWith(".json") || child.name.contains(".json.tmp-"))) {
+                    if (runCatching { child.delete() }.getOrDefault(false)) {
+                        removed++
+                    }
+                }
+            }
+        }
+        return removed
     }
 
     private fun stopLocked(reapOrphans: Boolean = true) {
@@ -714,6 +787,7 @@ class OpenChamberServerManager(
         private const val BACKGROUND_HEALTH_INTERVAL_MS = 2_500L
         private const val BACKGROUND_HEALTH_PAUSED_INTERVAL_MS = 15_000L
         private const val HEALTHY_UPTIME_RESET_MS = 60_000L
+        private const val OPENCODE_STUCK_REUSE_THRESHOLD_MS = 90_000L
         private const val MAX_CONSECUTIVE_HEALTH_FAILURES = 6
         private const val MAX_LOG_LINES = 300
         private const val DESKTOP_NOTIFY_MARKER = "[OpenChamberDesktopNotify]"

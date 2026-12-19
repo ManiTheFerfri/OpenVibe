@@ -638,4 +638,101 @@ class OpenChamberServerManagerTests {
             assertTrue("Expected bad thermal env override rejected: $badEnv", failed.isFailure)
         }
     }
+
+    @Test
+    fun clearsStaleManagedOpencodeRegistryWithoutFollowingSymlinksAndRestartsWhenStuck(): Unit = runBlocking {
+        val root = tempDir.newFolder("managed-registry-cleanup")
+        val filesRoot = File(root, "files").apply { mkdirs() }
+        val nativeDir = File(root, "native").apply { mkdirs() }
+        File(nativeDir, "libproot.so").writeText("elf")
+        File(nativeDir, "libproot_loader.so").writeText("elf")
+        File(filesRoot, "rootfs").mkdirs()
+
+        val guestHome = File(filesRoot, "runtime/guest_home").apply { mkdirs() }
+        val webRegDir = File(guestHome, ".config/openchamber/managed-opencode/web").apply { mkdirs() }
+        val staleJson = File(webRegDir, "7863.json").apply { writeText("{\"pid\":7863}") }
+        val staleTmp = File(webRegDir, "7863.json.tmp-7676").apply { writeText("{") }
+        val unrelated = File(guestHome, ".config/openchamber/settings.json").apply { writeText("{}") }
+        val outsideVictim = File(root, "victim.json").apply { writeText("keep") }
+        Files.createSymbolicLink(File(webRegDir, "link.json").toPath(), outsideVictim.toPath())
+
+        val cfg = GuestConfigSynthesizer { "[RULES]\n" }.synthesizeOpenCodeV2Config(
+            interceptorPort = 4097,
+            proxyToken = "tok123",
+            activeProfile = ApiProfile.ZEN_FREE_TIER,
+            activeModelId = "opencode/big-pickle",
+            enableExperimentalLsp = false,
+            guestConfigDir = File(filesRoot, "runtime/guest_config"),
+        )
+
+        val nowMs = java.util.concurrent.atomic.AtomicLong(1_000L)
+        val fakeClock = object : ai.openvibe.android.core.time.MonotonicClock {
+            override fun elapsedRealtime(): Long = nowMs.get()
+            override fun currentTimeMillis(): Long = nowMs.get()
+            override fun bootId(): String = "boot-test"
+        }
+        val spawnCount = AtomicInteger(0)
+        val manager = OpenChamberServerManager(
+            filesDir = filesRoot,
+            specBuilder = OpenChamberLaunchSpecBuilder(
+                filesDir = filesRoot,
+                nativeLibraryDir = nativeDir,
+                kernelReleaseProvider = { "5.10.168-android13" },
+                primaryAbiProvider = { "arm64-v8a" },
+                procStatReadableProvider = { true },
+            ),
+            preferencesRepository = newPrefs("managed-reg-cleanup"),
+            processStarter = OpenChamberProcessStarter {
+                spawnCount.incrementAndGet()
+                object : ManagedProcess {
+                    override val pidCompat: Int = 5000 + spawnCount.get()
+                    override val isAlive: Boolean = true
+                    override val exitCodeOrNull: Int? = null
+                    override fun readOutputLines(onLine: (String) -> Unit): Thread =
+                        Thread {}.apply { start() }
+                    override fun destroyTree(scanner: ProotProcessScanner?) = Unit
+                }
+            },
+            healthProber = OpenChamberHealthProber {
+                OpenChamberHealthStatus(statusOk = true, isOpenCodeReady = false, serverId = "srv-1")
+            },
+            portAllocator = { 14557 },
+            clock = fakeClock,
+        )
+
+        val req = OpenChamberStartConfig(
+            synthesizedConfig = cfg,
+            workspaceGuestDir = "/root/projects-private",
+            workspaceHostDir = guestHome.absolutePath,
+        )
+        val first = manager.startOrReuse(req).getOrThrow()
+        assertFalse(first.opencodeReady)
+        assertEquals(1, spawnCount.get())
+        assertFalse("Stale managed-opencode JSON must be removed before boot", staleJson.exists())
+        assertFalse("Stale managed-opencode tmp file must be removed before boot", staleTmp.exists())
+        assertTrue("Non-registry settings.json must remain untouched", unrelated.exists())
+        assertEquals("Symlink target must remain untouched", "keep", outsideVictim.readText())
+        assertTrue(manager.logsSnapshot().any { it.contains("Cleared 2 stale OpenChamber managed-opencode") })
+
+        // Before 90s threshold, startOrReuse keeps the warming instance
+        nowMs.set(50_000L)
+        manager.startOrReuse(req).getOrThrow()
+        assertEquals(1, spawnCount.get())
+
+        // Past 90s stuck unready threshold, startOrReuse forces a clean restart
+        nowMs.set(95_000L)
+        manager.startOrReuse(req).getOrThrow()
+        assertEquals(2, spawnCount.get())
+
+        // Symlinked managed-opencode directory must be refused without touching target
+        val symHome = File(root, "sym_home").apply { mkdirs() }
+        val symOcDir = File(symHome, ".config/openchamber").apply { mkdirs() }
+        val realTargetDir = File(root, "real_target").apply { mkdirs() }
+        val victimInDir = File(realTargetDir, "9999.json").apply { writeText("keep") }
+        Files.createSymbolicLink(File(symOcDir, "managed-opencode").toPath(), realTargetDir.toPath())
+        assertEquals(0, manager.clearStaleOpenChamberManagedRegistry(symHome))
+        assertTrue(victimInDir.exists())
+
+        manager.stop()
+    }
 }
