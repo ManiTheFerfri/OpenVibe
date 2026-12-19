@@ -71,7 +71,7 @@ data class OpenVibePreferences(
     val activeChamberTargetId: String = "local",
     val enableOtherProviders: Boolean = false,
     val showPaidZenModels: Boolean = false,
-    val freeZenModelsSeeded: Boolean = false,
+    val zenModelVisibilityPending: Boolean = true,
 )
 
 /**
@@ -99,6 +99,7 @@ class OpenVibePreferencesRepository(
 
     val preferences: Flow<OpenVibePreferences> = dataStore.data.map { prefs ->
         val rawExperimentalLsp = prefs[KEY_ENABLE_EXPERIMENTAL_LSP_HIGH_RAM] ?: false
+        val showPaidZenModels = prefs[KEY_SHOW_PAID_ZEN_MODELS] ?: false
         OpenVibePreferences(
             apiProfile = ApiProfile.fromPref(prefs[KEY_API_PROFILE]),
             activeModelId = prefs[KEY_ACTIVE_MODEL_ID] ?: "",
@@ -122,8 +123,10 @@ class OpenVibePreferencesRepository(
             recentWorkspacePathsJson = prefs[KEY_RECENT_WORKSPACE_PATHS_JSON] ?: "[]",
             activeChamberTargetId = prefs[KEY_ACTIVE_CHAMBER_TARGET_ID] ?: "local",
             enableOtherProviders = prefs[KEY_ENABLE_OTHER_PROVIDERS] ?: false,
-            showPaidZenModels = prefs[KEY_SHOW_PAID_ZEN_MODELS] ?: false,
-            freeZenModelsSeeded = prefs[KEY_FREE_ZEN_MODELS_SEEDED] ?: false,
+            showPaidZenModels = showPaidZenModels,
+            // Older installs only tracked the initial free-only seed. Preserve subsequent manual choices.
+            zenModelVisibilityPending = prefs[KEY_ZEN_MODEL_VISIBILITY_PENDING]
+                ?: (!showPaidZenModels && prefs[KEY_FREE_ZEN_MODELS_SEEDED] != true),
         )
     }
 
@@ -206,11 +209,18 @@ class OpenVibePreferencesRepository(
     }
 
     suspend fun setShowPaidZenModels(showPaid: Boolean) {
-        dataStore.edit { it[KEY_SHOW_PAID_ZEN_MODELS] = showPaid }
+        dataStore.edit {
+            it[KEY_SHOW_PAID_ZEN_MODELS] = showPaid
+            it[KEY_ZEN_MODEL_VISIBILITY_PENDING] = true
+        }
     }
 
-    suspend fun setFreeZenModelsSeeded(seeded: Boolean) {
-        dataStore.edit { it[KEY_FREE_ZEN_MODELS_SEEDED] = seeded }
+    suspend fun markZenModelVisibilitySynced(showPaid: Boolean) {
+        dataStore.edit {
+            if ((it[KEY_SHOW_PAID_ZEN_MODELS] ?: false) == showPaid) {
+                it[KEY_ZEN_MODEL_VISIBILITY_PENDING] = false
+            }
+        }
     }
 
     suspend fun setLastProcessedExitInfoTimestampMs(timestampMs: Long) {
@@ -263,6 +273,7 @@ class OpenVibePreferencesRepository(
         private val KEY_ACTIVE_CHAMBER_TARGET_ID = stringPreferencesKey("pref_active_chamber_target_id")
         private val KEY_ENABLE_OTHER_PROVIDERS = booleanPreferencesKey("pref_enable_other_providers")
         private val KEY_SHOW_PAID_ZEN_MODELS = booleanPreferencesKey("pref_show_paid_zen_models")
+        private val KEY_ZEN_MODEL_VISIBILITY_PENDING = booleanPreferencesKey("pref_zen_model_visibility_pending")
         private val KEY_FREE_ZEN_MODELS_SEEDED = booleanPreferencesKey("pref_free_zen_models_seeded")
 
         override val liveValue: OpenVibePreferencesRepository by lazy {

@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 package ai.openvibe.android.web
 
+import ai.openvibe.android.core.preferences.OpenVibePreferencesRepository
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.preferencesOf
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -9,10 +16,71 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 class OpenChamberModelVisibilitySyncTests {
+    private class PreferenceStore(initial: Preferences = emptyPreferences()) : DataStore<Preferences> {
+        override val data = MutableStateFlow(initial)
+        override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+            transform(data.value).also { data.value = it }
+    }
+
+    @Test
+    fun enablingPaidModelsWhileStoppedRetriesOnStartupUntilSuccessful() = runBlocking {
+        val store = PreferenceStore()
+        val prefs = OpenVibePreferencesRepository(store) { 0L }
+        assertTrue(prefs.current().zenModelVisibilityPending)
+        prefs.markZenModelVisibilitySynced(showPaid = false)
+        prefs.setShowPaidZenModels(true)
+
+        MockWebServer().use { server ->
+            server.start()
+            suspend fun syncOnStartup() = OpenChamberModelVisibilitySync.applyPendingZenModelVisibility(
+                prefsRepo = OpenVibePreferencesRepository(store) { 0L },
+                baseUrl = server.url("/").toString(),
+                uiPassword = "pw",
+                guestWorkDir = "/root",
+            )
+            suspend fun tryUpdate(status: Int): Result<Int> {
+                server.enqueue(MockResponse().addHeader("Set-Cookie", "oc_session=abc"))
+                server.enqueue(MockResponse().setResponseCode(status))
+                val result = syncOnStartup()
+                assertEquals("/auth/session", server.takeRequest(1, TimeUnit.SECONDS)?.path)
+                val put = checkNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+                assertEquals("PUT", put.method)
+                assertEquals("/api/config/model-visibility", put.path)
+                val payload = Json.parseToJsonElement(put.body.readUtf8()).jsonObject
+                assertTrue(payload.getValue("modelIDs").jsonArray.isEmpty())
+                return result
+            }
+
+            assertTrue(tryUpdate(503).isFailure)
+            assertTrue(prefs.current().zenModelVisibilityPending)
+            tryUpdate(200).getOrThrow()
+            assertFalse(prefs.current().zenModelVisibilityPending)
+            syncOnStartup().getOrThrow()
+            assertEquals(4, server.requestCount)
+        }
+    }
+
+    @Test
+    fun previouslyConfiguredInstallsKeepManualChoicesUntilNextToggle() = runBlocking {
+        val seeded = booleanPreferencesKey("pref_free_zen_models_seeded")
+        val showPaid = booleanPreferencesKey("pref_show_paid_zen_models")
+        for (initial in listOf(preferencesOf(seeded to true), preferencesOf(showPaid to true, seeded to false))) {
+            val prefs = OpenVibePreferencesRepository(PreferenceStore(initial)) { 0L }
+            assertFalse(prefs.current().zenModelVisibilityPending)
+            prefs.setShowPaidZenModels(false)
+            assertTrue(prefs.current().zenModelVisibilityPending)
+            prefs.markZenModelVisibilitySynced(showPaid = true)
+            assertTrue(prefs.current().zenModelVisibilityPending)
+            prefs.markZenModelVisibilitySynced(showPaid = false)
+            assertFalse(prefs.current().zenModelVisibilityPending)
+        }
+    }
 
     @Test
     fun extractPaidOpencodeModelIdsFiltersStrictlyByCostAndFallbackSuffix() {

@@ -2,6 +2,8 @@
 package ai.openvibe.android.web
 
 import ai.openvibe.android.core.net.AllowedOrigin
+import ai.openvibe.android.core.preferences.OpenVibePreferencesRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -102,6 +104,18 @@ object OpenChamberModelVisibilitySync {
         return lower in knownFreeModelIds || lower.endsWith("-free")
     }
 
+    internal suspend fun applyPendingZenModelVisibility(
+        prefsRepo: OpenVibePreferencesRepository,
+        baseUrl: String,
+        uiPassword: String,
+        guestWorkDir: String,
+    ): Result<Int> {
+        val prefs = prefsRepo.current()
+        if (!prefs.zenModelVisibilityPending) return Result.success(0)
+        return applyZenModelVisibility(baseUrl, uiPassword, guestWorkDir, prefs.showPaidZenModels)
+            .onSuccess { prefsRepo.markZenModelVisibilitySynced(prefs.showPaidZenModels) }
+    }
+
     /**
      * Applies OpenCode Zen model visibility on a running local OpenChamber server.
      *
@@ -186,7 +200,7 @@ object OpenChamberModelVisibilitySync {
                 throw IllegalStateException("Model visibility update returned HTTP $putCode")
             }
             modelIdsToHide.size
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     private suspend fun executeRequest(
