@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.preferencesOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -17,8 +18,11 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
+import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 
 class OpenChamberModelVisibilitySyncTests {
@@ -80,6 +84,139 @@ class OpenChamberModelVisibilitySyncTests {
             prefs.markZenModelVisibilitySynced(showPaid = false)
             assertFalse(prefs.current().zenModelVisibilityPending)
         }
+    }
+
+    @Test
+    fun acknowledgementFailureIsReturnedAsResultFailureAndCancellationIsRethrown() = runBlocking {
+        class FailingAckStore(
+            initial: Preferences,
+            private val failOnWrite: () -> Throwable,
+        ) : DataStore<Preferences> {
+            override val data = MutableStateFlow(initial)
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+                throw failOnWrite()
+        }
+
+        val pendingPaid = preferencesOf(
+            booleanPreferencesKey("pref_show_paid_zen_models") to true,
+            booleanPreferencesKey("pref_zen_model_visibility_pending") to true,
+        )
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().addHeader("Set-Cookie", "oc_session=abc"))
+            server.enqueue(MockResponse().setResponseCode(200))
+            val ioFailure = OpenChamberModelVisibilitySync.applyPendingZenModelVisibility(
+                prefsRepo = OpenVibePreferencesRepository(FailingAckStore(pendingPaid) { IOException("disk full") }) { 0L },
+                baseUrl = server.url("/").toString(),
+                uiPassword = "pw",
+                guestWorkDir = "/root",
+            )
+            assertTrue(ioFailure.isFailure)
+            assertTrue(ioFailure.exceptionOrNull() is IOException)
+
+            server.enqueue(MockResponse().addHeader("Set-Cookie", "oc_session=abc"))
+            server.enqueue(MockResponse().setResponseCode(200))
+            val cancelled = try {
+                OpenChamberModelVisibilitySync.applyPendingZenModelVisibility(
+                    prefsRepo = OpenVibePreferencesRepository(FailingAckStore(pendingPaid) { CancellationException("cancelled") }) { 0L },
+                    baseUrl = server.url("/").toString(),
+                    uiPassword = "pw",
+                    guestWorkDir = "/root",
+                )
+                false
+            } catch (_: CancellationException) {
+                true
+            }
+            assertTrue("CancellationException must be rethrown", cancelled)
+        }
+    }
+
+    @Test
+    fun interveningOpenChamberEditAndAlreadyClearedListSkipDestructiveReplace() = runBlocking {
+        val tempDir = Files.createTempDirectory("zen-vis-settings").toFile()
+        try {
+            val settingsFile = tempDir.resolve("settings.json")
+            settingsFile.writeText(
+                """{"hiddenModels":[{"providerID":"opencode","modelID":"paid-b"},{"providerID":"opencode","modelID":"paid-a"},{"providerID":"openai","modelID":"gpt-5"}]}""",
+            )
+            val baselineHash = checkNotNull(OpenChamberModelVisibilitySync.readOpencodeHiddenModelsHash(settingsFile))
+            val reorderedHash = OpenChamberModelVisibilitySync.computeOpencodeHiddenModelsHash(
+                Json.parseToJsonElement("""[{"providerID":"opencode","modelID":"paid-a"},{"providerID":"opencode","modelID":"paid-b"}]"""),
+            )
+            assertEquals("Hash must ignore ordering and non-opencode providers", baselineHash, reorderedHash)
+
+            val store = PreferenceStore()
+            val prefs = OpenVibePreferencesRepository(store) { 0L }
+            MockWebServer().use { server ->
+                server.start()
+                // 1) User toggled paid=true, then manually hid only paid-a in OpenChamber before retry.
+                prefs.setShowPaidZenModels(true, hiddenBaselineHash = baselineHash)
+                settingsFile.writeText("""{"hiddenModels":[{"providerID":"opencode","modelID":"paid-a"}]}""")
+                assertNotEquals(baselineHash, OpenChamberModelVisibilitySync.readOpencodeHiddenModelsHash(settingsFile))
+                val skippedEdit = OpenChamberModelVisibilitySync.applyPendingZenModelVisibility(
+                    prefsRepo = prefs,
+                    baseUrl = server.url("/").toString(),
+                    uiPassword = "pw",
+                    guestWorkDir = "/root",
+                    settingsFile = settingsFile,
+                )
+                assertEquals(0, skippedEdit.getOrThrow())
+                assertFalse(prefs.current().zenModelVisibilityPending)
+                assertEquals("Must not overwrite manual OpenChamber edit", 0, server.requestCount)
+
+                // 2) Already-empty list (e.g. lost HTTP 200 response) marks synced without redundant PUT.
+                prefs.setShowPaidZenModels(true, hiddenBaselineHash = baselineHash)
+                settingsFile.writeText("""{"hiddenModels":[{"providerID":"openai","modelID":"gpt-5"}]}""")
+                val skippedEmpty = OpenChamberModelVisibilitySync.applyPendingZenModelVisibility(
+                    prefsRepo = prefs,
+                    baseUrl = server.url("/").toString(),
+                    uiPassword = "pw",
+                    guestWorkDir = "/root",
+                    settingsFile = settingsFile,
+                )
+                assertEquals(0, skippedEmpty.getOrThrow())
+                assertFalse(prefs.current().zenModelVisibilityPending)
+                assertEquals("Must not send redundant PUT when opencode hiddenModels is already empty", 0, server.requestCount)
+
+                // 3) Unchanged baseline list still sends PUT to unhide paid models.
+                prefs.setShowPaidZenModels(true, hiddenBaselineHash = baselineHash)
+                settingsFile.writeText("""{"hiddenModels":[{"providerID":"opencode","modelID":"paid-a"},{"providerID":"opencode","modelID":"paid-b"}]}""")
+                server.enqueue(MockResponse().addHeader("Set-Cookie", "oc_session=abc"))
+                server.enqueue(MockResponse().setResponseCode(200))
+                val applied = OpenChamberModelVisibilitySync.applyPendingZenModelVisibility(
+                    prefsRepo = prefs,
+                    baseUrl = server.url("/").toString(),
+                    uiPassword = "pw",
+                    guestWorkDir = "/root",
+                    settingsFile = settingsFile,
+                )
+                assertEquals(0, applied.getOrThrow())
+                assertFalse(prefs.current().zenModelVisibilityPending)
+                assertEquals(2, server.requestCount)
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun downgradeToLegacyBuildReenablesPendingSyncOnReUpgrade() = runBlocking {
+        val pendingKey = booleanPreferencesKey("pref_zen_model_visibility_pending")
+        val seededKey = booleanPreferencesKey("pref_free_zen_models_seeded")
+        val showPaidKey = booleanPreferencesKey("pref_show_paid_zen_models")
+
+        // New build synced paid=false -> writes BOTH pending=false and legacy seeded=true.
+        val store = PreferenceStore(preferencesOf(pendingKey to true, showPaidKey to false))
+        val prefs = OpenVibePreferencesRepository(store) { 0L }
+        prefs.markZenModelVisibilitySynced(showPaid = false)
+        assertFalse(prefs.current().zenModelVisibilityPending)
+        assertEquals(true, store.data.value[seededKey])
+
+        // Simulate downgrade where old build saved showPaid=false, seeded=false while leaving pending=false.
+        val downgraded = OpenVibePreferencesRepository(
+            PreferenceStore(preferencesOf(pendingKey to false, showPaidKey to false, seededKey to false)),
+        ) { 0L }
+        assertTrue(downgraded.current().zenModelVisibilityPending)
     }
 
     @Test

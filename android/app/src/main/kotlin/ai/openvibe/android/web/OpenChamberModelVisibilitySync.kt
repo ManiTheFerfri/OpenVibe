@@ -17,10 +17,13 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 
@@ -38,11 +41,13 @@ object OpenChamberModelVisibilitySync {
     const val OPENCODE_PROVIDER_ID = "opencode"
     const val HIDDEN_MODELS_MAX = 1024
     private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+    private const val MAX_SETTINGS_BYTES = 1 * 1024 * 1024
     private const val CONNECT_TIMEOUT_MS = 4_000
     private const val READ_TIMEOUT_MS = 8_000
 
     private val json = Json { ignoreUnknownKeys = true }
     private val knownFreeModelIds = setOf("big-pickle", "grok-code")
+    internal val EMPTY_HIDDEN_MODELS_HASH: String = sha256Hex("")
 
     private val cancelExecutor = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "OpenVibeModelVisCancel").apply { isDaemon = true }
@@ -104,16 +109,71 @@ object OpenChamberModelVisibilitySync {
         return lower in knownFreeModelIds || lower.endsWith("-free")
     }
 
+    internal fun computeOpencodeHiddenModelsHash(hiddenModelsElement: kotlinx.serialization.json.JsonElement?): String? {
+        if (hiddenModelsElement == null) return EMPTY_HIDDEN_MODELS_HASH
+        val array = hiddenModelsElement as? JsonArray ?: return null
+        val sortedIds = sortedSetOf<String>()
+        for (item in array) {
+            val obj = item as? JsonObject ?: continue
+            val providerId = obj["providerID"]?.jsonPrimitive?.content ?: continue
+            if (providerId != OPENCODE_PROVIDER_ID) continue
+            val modelId = obj["modelID"]?.jsonPrimitive?.content?.trim().orEmpty()
+            if (modelId.isNotEmpty()) sortedIds.add(modelId)
+        }
+        return sha256Hex(sortedIds.joinToString("\n"))
+    }
+
+    internal fun readOpencodeHiddenModelsHash(settingsFile: File): String? = runCatching {
+        if (Files.isSymbolicLink(settingsFile.toPath())) return null
+        if (!settingsFile.exists()) return EMPTY_HIDDEN_MODELS_HASH
+        if (!settingsFile.isFile) return null
+        val text = settingsFile.inputStream().use { readBoundedUtf8(it, MAX_SETTINGS_BYTES) }
+        val root = json.parseToJsonElement(text) as? JsonObject ?: return null
+        computeOpencodeHiddenModelsHash(root["hiddenModels"])
+    }.getOrNull()
+
+    private fun sha256Hex(input: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(input.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
     internal suspend fun applyPendingZenModelVisibility(
         prefsRepo: OpenVibePreferencesRepository,
         baseUrl: String,
         uiPassword: String,
         guestWorkDir: String,
-    ): Result<Int> {
+        settingsFile: File? = null,
+    ): Result<Int> = try {
         val prefs = prefsRepo.current()
-        if (!prefs.zenModelVisibilityPending) return Result.success(0)
-        return applyZenModelVisibility(baseUrl, uiPassword, guestWorkDir, prefs.showPaidZenModels)
-            .onSuccess { prefsRepo.markZenModelVisibilitySynced(prefs.showPaidZenModels) }
+        if (!prefs.zenModelVisibilityPending) {
+            Result.success(0)
+        } else if (prefs.showPaidZenModels && settingsFile != null) {
+            val currentHash = withContext(Dispatchers.IO) { readOpencodeHiddenModelsHash(settingsFile) }
+            val alreadyCleared = currentHash == EMPTY_HIDDEN_MODELS_HASH
+            val editedInOpenChamber = prefs.zenHiddenBaselineHash != null &&
+                currentHash != null &&
+                currentHash != prefs.zenHiddenBaselineHash
+            if (alreadyCleared || editedInOpenChamber) {
+                prefsRepo.markZenModelVisibilitySynced(showPaid = true)
+                Result.success(0)
+            } else {
+                applyZenModelVisibility(baseUrl, uiPassword, guestWorkDir, true).also { res ->
+                    if (res.isSuccess) {
+                        prefsRepo.markZenModelVisibilitySynced(showPaid = true)
+                    }
+                }
+            }
+        } else {
+            applyZenModelVisibility(baseUrl, uiPassword, guestWorkDir, prefs.showPaidZenModels).also { res ->
+                if (res.isSuccess) {
+                    prefsRepo.markZenModelVisibilitySynced(prefs.showPaidZenModels)
+                }
+            }
+        }
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 
     /**

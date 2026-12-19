@@ -63,11 +63,13 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -77,6 +79,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Unified OpenVibe runtime coordinator unifying:
@@ -92,6 +95,8 @@ class OpenVibeEngineCoordinator(
     private val appFilesRoot = File(context.filesDir, "openvibe")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val coordinatorMutex = Mutex()
+    private val visibilitySyncMutex = Mutex()
+    private val retryOnReadyJob = AtomicReference<Job?>(null)
     private val notifyRingIndex = AtomicInteger(0)
     private val lastDesktopNotifyElapsedMs = AtomicLong(0L)
     private val turnSequence = AtomicLong(0L)
@@ -165,6 +170,9 @@ class OpenVibeEngineCoordinator(
 
     private val guestHomeDir: File
         get() = File(appFilesRoot, "runtime/guest_home").also { it.mkdirs() }
+
+    private val openChamberSettingsFile: File
+        get() = File(guestHomeDir, ".config/openchamber/settings.json")
 
     private val _activeWorkspace = MutableStateFlow(
         ResolvedPhoneWorkspace(
@@ -240,53 +248,66 @@ class OpenVibeEngineCoordinator(
         }
     }
 
-    suspend fun bootAndStartLocalIfNeeded(forceRestart: Boolean = false): Result<OpenChamberServerState.Running> =
-        coordinatorMutex.withLock {
+    suspend fun bootAndStartLocalIfNeeded(forceRestart: Boolean = false): Result<OpenChamberServerState.Running> {
+        val startResult = coordinatorMutex.withLock {
             initializeStateOnly()
             startLocalEngineLocked(forceRestart = forceRestart)
         }
-
-    suspend fun refreshStorageAccessAndReconcile() = coordinatorMutex.withLock {
-        withContext(Dispatchers.IO) {
-            val prev = _hasAllFilesAccess.value
-            val now = storageManager.hasAllFilesAccess()
-            _hasAllFilesAccess.value = now
-            if (now) {
-                storageManager.ensureDefaultWorkspaceExists().onFailure { err ->
-                    Log.w(TAG, "Unable to create default workspace after permission grant", err)
-                    _lastNotice.value = "Could not create default workspace folder: ${err.message ?: err.javaClass.simpleName}"
-                }
-                if (_lastNotice.value?.startsWith("Grant All Files Access") == true) {
-                    _lastNotice.value = null
-                }
-            }
-            val prefs = prefsRepo.current()
-            val resolved = storageManager.resolveWorkspaceBinding(prefs.activeWorkspaceHostPath, guestHomeDir)
-            _activeWorkspace.value = resolved
-            if (!prev && now && !resolved.isPrivateGuest && activeChamberTargetId == RemoteChamberStore.LOCAL_CHAMBER_ID) {
-                // Permission was just granted while local chamber is active; restart with real phone folder bind
-                if (bootstrapController.state.value is BootstrapUiState.Ready) {
-                    startLocalEngineLocked(forceRestart = true)
-                }
-            }
-        }
+        startResult.getOrNull()?.let { syncZenModelVisibilitySerialized(it) }
+        return startResult
     }
 
-    suspend fun selectPhoneFolderTreeUri(treeUri: Uri): Result<ResolvedPhoneWorkspace> =
-        coordinatorMutex.withLock {
+    suspend fun refreshStorageAccessAndReconcile() {
+        val restarted = coordinatorMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val prev = _hasAllFilesAccess.value
+                val now = storageManager.hasAllFilesAccess()
+                _hasAllFilesAccess.value = now
+                if (now) {
+                    storageManager.ensureDefaultWorkspaceExists().onFailure { err ->
+                        Log.w(TAG, "Unable to create default workspace after permission grant", err)
+                        _lastNotice.value = "Could not create default workspace folder: ${err.message ?: err.javaClass.simpleName}"
+                    }
+                    if (_lastNotice.value?.startsWith("Grant All Files Access") == true) {
+                        _lastNotice.value = null
+                    }
+                }
+                val prefs = prefsRepo.current()
+                val resolved = storageManager.resolveWorkspaceBinding(prefs.activeWorkspaceHostPath, guestHomeDir)
+                _activeWorkspace.value = resolved
+                if (!prev && now && !resolved.isPrivateGuest && activeChamberTargetId == RemoteChamberStore.LOCAL_CHAMBER_ID) {
+                    // Permission was just granted while local chamber is active; restart with real phone folder bind
+                    if (bootstrapController.state.value is BootstrapUiState.Ready) {
+                        return@withContext startLocalEngineLocked(forceRestart = true).getOrNull()
+                    }
+                }
+                null
+            }
+        }
+        restarted?.let { syncZenModelVisibilitySerialized(it) }
+    }
+
+    suspend fun selectPhoneFolderTreeUri(treeUri: Uri): Result<ResolvedPhoneWorkspace> {
+        val (result, started) = coordinatorMutex.withLock {
             val posixPath = storageManager.resolveDocumentTreeUriToPosixPath(treeUri)
-                ?: return@withLock Result.failure(
+                ?: return@withLock Result.failure<ResolvedPhoneWorkspace>(
                     IllegalArgumentException("Please select a local folder inside phone storage or SD card. Cloud, virtual, and restricted system folders (Android/data, Android/obb) are not supported."),
-                )
+                ) to null
             applyWorkspaceSelectionLocked(posixPath)
         }
+        started?.let { syncZenModelVisibilitySerialized(it) }
+        return result
+    }
 
-    suspend fun selectWorkspacePath(path: String): Result<ResolvedPhoneWorkspace> =
-        coordinatorMutex.withLock {
+    suspend fun selectWorkspacePath(path: String): Result<ResolvedPhoneWorkspace> {
+        val (result, started) = coordinatorMutex.withLock {
             applyWorkspaceSelectionLocked(path)
         }
+        started?.let { syncZenModelVisibilitySerialized(it) }
+        return result
+    }
 
-    private suspend fun applyWorkspaceSelectionLocked(path: String): Result<ResolvedPhoneWorkspace> =
+    private suspend fun applyWorkspaceSelectionLocked(path: String): Pair<Result<ResolvedPhoneWorkspace>, OpenChamberServerState.Running?> =
         withContext(Dispatchers.IO) {
             _hasAllFilesAccess.value = storageManager.hasAllFilesAccess()
             prefsRepo.setActiveWorkspaceHostPath(path)
@@ -308,27 +329,39 @@ class OpenVibeEngineCoordinator(
             if (resolved.missingAllFilesPermission) {
                 _lastNotice.value = "Grant All Files Access to work directly inside $path. Using ~/projects-private for now."
             }
+            val started = startLocalEngineLocked(forceRestart = true).getOrNull()
+            Result.success(resolved) to started
+        }
+
+    suspend fun restartLocalEngine(): Result<OpenChamberServerState.Running> {
+        val startResult = coordinatorMutex.withLock {
             startLocalEngineLocked(forceRestart = true)
-            Result.success(resolved)
         }
-
-    suspend fun restartLocalEngine(): Result<OpenChamberServerState.Running> = coordinatorMutex.withLock {
-        startLocalEngineLocked(forceRestart = true)
+        startResult.getOrNull()?.let { syncZenModelVisibilitySerialized(it) }
+        return startResult
     }
 
-    suspend fun stopLocalEngine() = coordinatorMutex.withLock {
-        serverManager.stop()
-        teardownProxiesLocked()
+    suspend fun stopLocalEngine() {
+        retryOnReadyJob.getAndSet(null)?.cancel()
+        coordinatorMutex.withLock {
+            serverManager.stop()
+            teardownProxiesLocked()
+        }
     }
 
-    suspend fun repairRuntimeRootfs(): Result<OpenChamberServerState.Running> = coordinatorMutex.withLock {
-        serverManager.stop()
-        teardownProxiesLocked()
-        val resetRes = bootstrapController.resetAndReextractRootfs()
-        if (resetRes.isFailure) {
-            return@withLock Result.failure(resetRes.exceptionOrNull() ?: IllegalStateException("Rootfs repair failed"))
+    suspend fun repairRuntimeRootfs(): Result<OpenChamberServerState.Running> {
+        retryOnReadyJob.getAndSet(null)?.cancel()
+        val startResult = coordinatorMutex.withLock {
+            serverManager.stop()
+            teardownProxiesLocked()
+            val resetRes = bootstrapController.resetAndReextractRootfs()
+            if (resetRes.isFailure) {
+                return@withLock Result.failure(resetRes.exceptionOrNull() ?: IllegalStateException("Rootfs repair failed"))
+            }
+            startLocalEngineLocked(forceRestart = true)
         }
-        startLocalEngineLocked(forceRestart = true)
+        startResult.getOrNull()?.let { syncZenModelVisibilitySerialized(it) }
+        return startResult
     }
 
     suspend fun saveProviderSecret(profile: ApiProfile, secret: String) {
@@ -347,40 +380,95 @@ class OpenVibeEngineCoordinator(
         activeModelId: String,
         customBaseUrl: String? = null,
         allowLanCustomByok: Boolean = false,
-    ) = coordinatorMutex.withLock {
-        prefsRepo.setApiProfile(profile)
-        prefsRepo.setActiveModelId(activeModelId.trim())
-        if (profile == ApiProfile.CUSTOM_OPENAI_BYOK) {
-            prefsRepo.setCustomByokConfig(customBaseUrl, allowLanCustomByok)
+    ) {
+        val restarted = coordinatorMutex.withLock {
+            prefsRepo.setApiProfile(profile)
+            prefsRepo.setActiveModelId(activeModelId.trim())
+            if (profile == ApiProfile.CUSTOM_OPENAI_BYOK) {
+                prefsRepo.setCustomByokConfig(customBaseUrl, allowLanCustomByok)
+            }
+            if (serverState.value is OpenChamberServerState.Running) {
+                startLocalEngineLocked(forceRestart = true).getOrNull()
+            } else {
+                null
+            }
         }
-        if (serverState.value is OpenChamberServerState.Running) {
-            startLocalEngineLocked(forceRestart = true)
-        }
+        restarted?.let { syncZenModelVisibilitySerialized(it) }
     }
 
-    suspend fun setEnableOtherProviders(enabled: Boolean) = coordinatorMutex.withLock {
-        prefsRepo.setEnableOtherProviders(enabled)
-        if (serverState.value is OpenChamberServerState.Running) {
-            startLocalEngineLocked(forceRestart = true)
+    suspend fun setEnableOtherProviders(enabled: Boolean) {
+        val restarted = coordinatorMutex.withLock {
+            prefsRepo.setEnableOtherProviders(enabled)
+            if (serverState.value is OpenChamberServerState.Running) {
+                startLocalEngineLocked(forceRestart = true).getOrNull()
+            } else {
+                null
+            }
         }
+        restarted?.let { syncZenModelVisibilitySerialized(it) }
     }
 
-    suspend fun setShowPaidZenModels(showPaid: Boolean): Result<Int> = coordinatorMutex.withLock {
-        prefsRepo.setShowPaidZenModels(showPaid)
-        val running = serverState.value as? OpenChamberServerState.Running
-            ?: return@withLock Result.success(0)
-        syncZenModelVisibilityLocked(running)
+    suspend fun setShowPaidZenModels(showPaid: Boolean): Result<Int> {
+        val running = coordinatorMutex.withLock {
+            val baselineHash = if (showPaid) {
+                withContext(Dispatchers.IO) {
+                    OpenChamberModelVisibilitySync.readOpencodeHiddenModelsHash(openChamberSettingsFile)
+                }
+            } else {
+                null
+            }
+            prefsRepo.setShowPaidZenModels(showPaid, hiddenBaselineHash = baselineHash)
+            serverState.value as? OpenChamberServerState.Running
+        } ?: return Result.success(0)
+        return syncZenModelVisibilitySerialized(running)
     }
 
-    private suspend fun syncZenModelVisibilityLocked(running: OpenChamberServerState.Running): Result<Int> =
-        OpenChamberModelVisibilitySync.applyPendingZenModelVisibility(
-            prefsRepo = prefsRepo,
-            baseUrl = running.baseUrl,
-            uiPassword = running.uiPassword,
-            guestWorkDir = running.workspaceGuestDir,
-        ).onFailure { err ->
-            Log.w(TAG, "Deferred OpenChamber Zen model visibility sync (${err.javaClass.simpleName})")
+    private suspend fun syncZenModelVisibilitySerialized(running: OpenChamberServerState.Running): Result<Int> =
+        visibilitySyncMutex.withLock {
+            val before = runCatching { prefsRepo.current() }.getOrNull()
+            val result = OpenChamberModelVisibilitySync.applyPendingZenModelVisibility(
+                prefsRepo = prefsRepo,
+                baseUrl = running.baseUrl,
+                uiPassword = running.uiPassword,
+                guestWorkDir = running.workspaceGuestDir,
+                settingsFile = openChamberSettingsFile,
+            )
+            result.onSuccess { hiddenCount ->
+                val after = runCatching { prefsRepo.current() }.getOrNull()
+                if (before?.zenModelVisibilityPending == true && after?.zenModelVisibilityPending == false) {
+                    val prev = retryOnReadyJob.getAndSet(null)
+                    if (prev != null && prev !== kotlin.coroutines.coroutineContext[Job]) {
+                        prev.cancel()
+                    }
+                    Log.i(TAG, "Applied OpenChamber Zen model visibility sync (showPaid=${after.showPaidZenModels}, hidden=$hiddenCount)")
+                }
+            }.onFailure { err ->
+                val reason = classifyVisibilitySyncError(err)
+                Log.w(TAG, "Deferred OpenChamber Zen model visibility sync ($reason)")
+                if (!running.opencodeReady) {
+                    scheduleRetryOnOpenCodeReady(running)
+                }
+            }
+            result
         }
+
+    private fun scheduleRetryOnOpenCodeReady(running: OpenChamberServerState.Running) {
+        val targetInstanceId = running.instanceId
+        val nextJob = scope.launch {
+            val transitioned = serverState.first { state ->
+                state !is OpenChamberServerState.Running ||
+                    state.instanceId != targetInstanceId ||
+                    state.opencodeReady
+            }
+            if (transitioned is OpenChamberServerState.Running &&
+                transitioned.instanceId == targetInstanceId &&
+                transitioned.opencodeReady
+            ) {
+                syncZenModelVisibilitySerialized(transitioned)
+            }
+        }
+        retryOnReadyJob.getAndSet(nextJob)?.cancel()
+    }
 
     suspend fun saveGitPat(host: String, username: String, pat: String): Result<Unit> = runCatching {
         val cleanHost = host.trim().lowercase().ifEmpty { "github.com" }
@@ -475,7 +563,6 @@ class OpenVibeEngineCoordinator(
 
         val existing = serverManager.state.value
         if (!forceRestart && existing is OpenChamberServerState.Running && existing.workspaceGuestDir == resolvedWorkspace.guestWorkDir) {
-            syncZenModelVisibilityLocked(existing)
             return Result.success(existing)
         }
 
@@ -571,7 +658,6 @@ class OpenVibeEngineCoordinator(
         }
         return startResult
             .onFailure { teardownProxiesLocked() }
-            .onSuccess { syncZenModelVisibilityLocked(it) }
     }
 
     private fun installControlBridgeHandler() {
@@ -745,6 +831,18 @@ class OpenVibeEngineCoordinator(
                 .digest(guestWorkDir.trim().toByteArray(Charsets.UTF_8))
             val hexPrefix = digest.take(12).joinToString("") { "%02x".format(it) }
             return "proj_$hexPrefix"
+        }
+
+        internal fun classifyVisibilitySyncError(err: Throwable): String {
+            val msg = err.message.orEmpty()
+            val httpMatch = Regex("""HTTP\s+(\d{3})""").find(msg)
+            return when {
+                httpMatch != null -> "HTTP ${httpMatch.groupValues[1]}"
+                msg.contains("0 opencode models", ignoreCase = true) -> "catalog not ready"
+                msg.contains("Failed to authenticate", ignoreCase = true) -> "auth failed"
+                err is java.net.SocketTimeoutException -> "timeout"
+                else -> err.javaClass.simpleName
+            }
         }
 
         internal fun sanitizeNotificationText(raw: String, maxChars: Int): String =
