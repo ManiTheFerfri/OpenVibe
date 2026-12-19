@@ -226,6 +226,11 @@ fun WebScreen(
             if (keepScreenAwake && window != null) {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
             pendingFileCallback?.onReceiveValue(null)
             pendingFileCallback = null
         }

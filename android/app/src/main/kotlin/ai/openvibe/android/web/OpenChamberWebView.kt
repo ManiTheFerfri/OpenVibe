@@ -12,6 +12,8 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
@@ -81,6 +83,7 @@ class OpenChamberWebView(
     @Volatile
     private var mainFrameFailed = false
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val pasteExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "OpenVibe-WebPaste").apply { isDaemon = true }
     }
@@ -252,7 +255,7 @@ class OpenChamberWebView(
                     context.startActivity(intent)
                 }.onFailure { err ->
                     Log.w(TAG, "Failed to open external URL: ${err.message}")
-                    post { if (!isDestroyed) onNotice("No app available to open external link.") }
+                    mainHandler.post { if (!isDestroyed) onNotice("No app available to open external link.") }
                 }
                 return true
             }
@@ -396,7 +399,7 @@ class OpenChamberWebView(
         val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
         when (obj.optString("action")) {
             "openControlRoom" -> {
-                post {
+                mainHandler.post {
                     if (!isDestroyed) onOpenControlRoom()
                 }
             }
@@ -404,11 +407,12 @@ class OpenChamberWebView(
                 val base64Data = obj.optString("base64Data", "")
                 val fileName = obj.optString("fileName", "openvibe-export.bin")
                 if (base64Data.isEmpty() || base64Data.length > MAX_BASE64_DOWNLOAD_CHARS) {
-                    post { if (!isDestroyed) onNotice("Export rejected: file exceeds 25 MiB limit.") }
+                    val reason = if (base64Data.isEmpty()) "file is empty" else "file exceeds 25 MiB limit"
+                    mainHandler.post { if (!isDestroyed) onNotice("Export rejected: $reason.") }
                     return
                 }
                 if (!tryAcquireDownloadQuota()) {
-                    post { if (!isDestroyed) onNotice("Export rate limit reached. Please wait a moment.") }
+                    mainHandler.post { if (!isDestroyed) onNotice("Export rate limit reached. Please wait a moment.") }
                     return
                 }
                 downloadExecutor.execute {
@@ -418,7 +422,7 @@ class OpenChamberWebView(
                         requestedFileName = fileName,
                         targetDir = targetDir,
                     )
-                    post {
+                    mainHandler.post {
                         if (isDestroyed) return@post
                         saved.onSuccess { file -> onNotice("Saved download: ${file.name}") }
                             .onFailure { err -> onNotice("Download failed: ${err.message ?: "invalid data"}") }
@@ -610,7 +614,7 @@ class OpenChamberWebView(
                                 put("base64", b64)
                                 put("fileName", fileName)
                             }.toString()
-                            post {
+                            mainHandler.post {
                                 if (!isDestroyed) {
                                     evaluateJavascript(
                                         "window.dispatchEvent(new CustomEvent('openchamber-native-image-paste',{detail:$detailJson}));",
@@ -635,6 +639,7 @@ class OpenChamberWebView(
     override fun destroy() {
         if (isDestroyed) return
         isDestroyed = true
+        mainHandler.removeCallbacksAndMessages(null)
         pasteExecutor.shutdownNow()
         downloadExecutor.shutdownNow()
         runCatching { stopLoading() }

@@ -59,6 +59,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -510,6 +511,9 @@ class OpenVibeEngineCoordinator(
                 projectWorkspaceDir = workspaceHostFile,
                 includeWorkspaceAgentsMd = false,
             )
+        } catch (ce: CancellationException) {
+            teardownProxiesLocked()
+            throw ce
         } catch (t: Throwable) {
             teardownProxiesLocked()
             return Result.failure(t)

@@ -83,7 +83,11 @@ internal object SafeGuestFileIo {
         var ownedByStream = false
         try {
             fd = try {
-                Os.open(file.absolutePath, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW, 0)
+                Os.open(
+                    file.absolutePath,
+                    OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK,
+                    0,
+                )
             } catch (err: ErrnoException) {
                 if (err.errno == OsConstants.ELOOP || err.errno == OsConstants.ENOENT) {
                     return null

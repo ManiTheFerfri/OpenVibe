@@ -197,7 +197,6 @@
     <string name="openvibe_repair_confirm_btn">Repair Runtime</string>
 
     <!-- OpenVibe WebScreen -->
-    <string name="openvibe_web_local_title">OpenVibe Local (%1$s)</string>
     <string name="openvibe_web_remote_prefix">Remote:</string>
     <string name="openvibe_web_back_description">Back to Control Room</string>
     <string name="openvibe_web_reload_description">Reload Web UI</string>

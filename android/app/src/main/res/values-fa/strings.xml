@@ -100,7 +100,6 @@
     <string name="openvibe_repair_confirm_btn">تعمیر محیط اجرا</string>
 
     <!-- OpenVibe WebScreen -->
-    <string name="openvibe_web_local_title">اپن‌وایب محلی (%1$s)</string>
     <string name="openvibe_web_remote_prefix">راه‌دور:</string>
     <string name="openvibe_web_back_description">بازگشت به اتاق کنترل</string>
     <string name="openvibe_web_reload_description">بارگذاری مجدد رابط وب</string>
