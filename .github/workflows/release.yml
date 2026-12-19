@@ -358,7 +358,7 @@ jobs:
               exit 1
             fi
             local cert_sha
-            cert_sha=$(awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print $2}' <<< "$out" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
+            cert_sha=$(awk -F': ' '/(Signer #1|V[23](\.[0-9]+)? Signer:) certificate SHA-256 digest:/{print $NF; exit}' <<< "$out" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
             if [[ ! "$cert_sha" =~ ^[0-9a-f]{64}$ ]]; then
               echo "ERROR: Could not parse valid SHA-256 signer digest for $apk: '$cert_sha'" >&2
               exit 1
