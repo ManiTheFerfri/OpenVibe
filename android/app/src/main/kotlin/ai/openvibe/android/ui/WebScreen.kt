@@ -210,10 +210,12 @@ fun WebScreen(
         pendingFileCallback = null
     }
 
-    // Match system bar icons to the active OpenCodeTheme (dark vs light).
+    // Match system bar icons to the active OpenCodeTheme (dark vs light) and restore prior state on dispose.
     DisposableEffect(context, hostView, keepScreenAwake, colors.isDark) {
         val window = (context as? Activity)?.window
         val insetsController = window?.let { WindowCompat.getInsetsController(it, hostView) }
+        val priorLightStatusBars = insetsController?.isAppearanceLightStatusBars
+        val priorLightNavBars = insetsController?.isAppearanceLightNavigationBars
         val useLightBars = !colors.isDark
         insetsController?.isAppearanceLightStatusBars = useLightBars
         insetsController?.isAppearanceLightNavigationBars = useLightBars
@@ -221,23 +223,22 @@ fun WebScreen(
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         onDispose {
-            insetsController?.isAppearanceLightStatusBars = !colors.isDark
-            insetsController?.isAppearanceLightNavigationBars = !colors.isDark
+            if (priorLightStatusBars != null) {
+                insetsController.isAppearanceLightStatusBars = priorLightStatusBars
+            }
+            if (priorLightNavBars != null) {
+                insetsController.isAppearanceLightNavigationBars = priorLightNavBars
+            }
             if (keepScreenAwake && window != null) {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(target.id) {
         onDispose {
             pendingFileCallback?.onReceiveValue(null)
             pendingFileCallback = null
-        }
-    }
-
-    DisposableEffect(target.id) {
-        onDispose {
             webViewPool.pauseInactive(null)
         }
     }
@@ -311,6 +312,9 @@ fun WebScreen(
     var lastHandledReloadNonce by remember(target.id) { mutableIntStateOf(0) }
     var showAccessoryBar by rememberSaveable { mutableStateOf(false) }
     var ctrlLatched by remember { mutableStateOf(false) }
+    LaunchedEffect(showAccessoryBar) {
+        if (!showAccessoryBar) ctrlLatched = false
+    }
 
     val desiredMobileUrl = resolvedEndpoint?.let { (base, _, _) ->
         val clean = base.trimEnd('/')
@@ -804,20 +808,29 @@ fun WebScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Button(onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onRestartLocalEngine()
-                                    }) {
+                                    Button(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onRestartLocalEngine()
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
                                         Text(stringResource(R.string.openvibe_web_btn_restart_engine))
                                     }
-                                    OutlinedButton(onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        copyPlainText(context, "OpenVibe Error", localState.message)
-                                        onNotice(errorCopiedMsg)
-                                    }) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            copyPlainText(context, "OpenVibe Error", localState.message)
+                                            onNotice(errorCopiedMsg)
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
                                         Text(stringResource(R.string.openvibe_action_copy_error))
                                     }
-                                    OutlinedButton(onClick = onNavigateHome) {
+                                    OutlinedButton(
+                                        onClick = onNavigateHome,
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
                                         Text(stringResource(R.string.openvibe_action_control_room))
                                     }
                                 }
@@ -833,13 +846,19 @@ fun WebScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Button(onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onRestartLocalEngine()
-                                    }) {
+                                    Button(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onRestartLocalEngine()
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
                                         Text(stringResource(R.string.openvibe_web_btn_start_engine))
                                     }
-                                    OutlinedButton(onClick = onNavigateHome) {
+                                    OutlinedButton(
+                                        onClick = onNavigateHome,
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
                                         Text(stringResource(R.string.openvibe_action_control_room))
                                     }
                                 }
@@ -850,7 +869,10 @@ fun WebScreen(
                                     fontSize = 14.sp,
                                     color = colors.strongText,
                                 )
-                                OutlinedButton(onClick = onNavigateHome) {
+                                OutlinedButton(
+                                    onClick = onNavigateHome,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
                                     Text(stringResource(R.string.openvibe_action_control_room))
                                 }
                             }
@@ -904,24 +926,36 @@ fun WebScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Button(onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    errorState = null
-                                    reloadNonce++
-                                }) {
+                                Button(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        errorState = null
+                                        reloadNonce++
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
                                     Text(stringResource(R.string.openvibe_action_retry))
                                 }
-                                OutlinedButton(onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    copyPlainText(context, "OpenVibe Error", errText)
-                                    onNotice(errorCopiedMsg)
-                                }) {
+                                OutlinedButton(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        copyPlainText(context, "OpenVibe Error", errText)
+                                        onNotice(errorCopiedMsg)
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
                                     Text(stringResource(R.string.openvibe_action_copy_error))
                                 }
-                                OutlinedButton(onClick = onNavigateSettings) {
+                                OutlinedButton(
+                                    onClick = onNavigateSettings,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
                                     Text(stringResource(R.string.openvibe_action_settings))
                                 }
-                                OutlinedButton(onClick = onNavigateHome) {
+                                OutlinedButton(
+                                    onClick = onNavigateHome,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
                                     Text(stringResource(R.string.openvibe_action_home))
                                 }
                             }

@@ -21,6 +21,7 @@ import ai.openvibe.android.core.preferences.OpenVibePreferencesRepository
 import ai.openvibe.android.core.preferences.ReleaseChannel
 import ai.openvibe.android.credentials.GitHttpsCredentialRecord
 import ai.openvibe.android.feature.settings.AutonomousUpdateBottomSheet
+import ai.openvibe.android.network.proxy.CustomEndpointSsrfGuard
 import ai.openvibe.android.web.ConnectionTestResult
 import ai.openvibe.android.web.WebSessionAuthenticator
 import android.system.Os
@@ -58,6 +59,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -69,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -87,7 +90,11 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -123,6 +130,7 @@ fun SettingsScreen(
     prefsLoaded: Boolean = true,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val colors = OpenCodeTheme.colors
 
@@ -368,7 +376,13 @@ fun SettingsScreen(
                     ApiProfile.entries.forEach { profile ->
                         FilterChip(
                             selected = selectedProfile == profile,
-                            onClick = { selectedProfile = profile },
+                            onClick = {
+                                if (selectedProfile != profile) {
+                                    selectedProfile = profile
+                                    apiSecretInput = ""
+                                    showApiSecret = false
+                                }
+                            },
                             modifier = Modifier.heightIn(min = 48.dp),
                             label = { Text(labelForProfile(profile), maxLines = 1, softWrap = false) },
                         )
@@ -484,36 +498,32 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         val trimmedUrl = customUrlText.trim()
-                        if (selectedProfile == ApiProfile.CUSTOM_OPENAI_BYOK && trimmedUrl.isNotEmpty()) {
-                            val validation = RemoteChamberStore.normalizeAndValidateUrl(
-                                rawUrl = trimmedUrl,
-                                allowInsecureHttp = allowLanCustomByok,
-                            )
-                            if (validation.isFailure) {
-                                showStatus(
-                                    validation.exceptionOrNull()?.message ?: customUrlInvalidMsg,
-                                    isError = true,
-                                )
-                                return@Button
-                            }
-                        }
                         scope.launch {
                             runCatching {
+                                val normalizedCustomUrl = if (selectedProfile == ApiProfile.CUSTOM_OPENAI_BYOK && trimmedUrl.isNotEmpty()) {
+                                    val candidate = RemoteChamberStore.normalizeAndValidateUrl(
+                                        rawUrl = trimmedUrl,
+                                        allowInsecureHttp = allowLanCustomByok,
+                                    ).getOrThrow()
+                                    val httpUrl = candidate.toHttpUrlOrNull()
+                                        ?: throw IllegalArgumentException(customUrlInvalidMsg)
+                                    withContext(Dispatchers.IO) {
+                                        CustomEndpointSsrfGuard()
+                                            .validateUrlAndResolvedIps(httpUrl, allowLanOptIn = allowLanCustomByok)
+                                            .getOrThrow()
+                                    }
+                                    candidate
+                                } else {
+                                    null
+                                }
                                 if (selectedProfile != ApiProfile.ZEN_FREE_TIER && apiSecretInput.isNotBlank()) {
                                     onSaveProviderSecret(selectedProfile, apiSecretInput)
                                     apiSecretInput = ""
                                 }
-                                val cleanUrl = if (selectedProfile == ApiProfile.CUSTOM_OPENAI_BYOK && trimmedUrl.isNotEmpty()) {
-                                    RemoteChamberStore.normalizeAndValidateUrl(trimmedUrl, allowLanCustomByok)
-                                        .getOrNull()
-                                        ?: trimmedUrl
-                                } else {
-                                    null
-                                }
                                 onUpdateProviderAndModel(
                                     selectedProfile,
                                     modelIdText,
-                                    cleanUrl,
+                                    normalizedCustomUrl,
                                     selectedProfile == ApiProfile.CUSTOM_OPENAI_BYOK && allowLanCustomByok,
                                 )
                             }.onSuccess {
@@ -749,7 +759,6 @@ fun SettingsScreen(
     }
 
     if (showAddRemoteDialog) {
-        val remoteSavedFormat = stringResource(R.string.openvibe_settings_remote_saved)
         RemoteChamberEditorDialog(
             initial = editingChamber,
             errorMessage = remoteDialogError,
@@ -772,7 +781,7 @@ fun SettingsScreen(
                     ).onSuccess { saved ->
                         remoteDialogError = null
                         showAddRemoteDialog = false
-                        showStatus(remoteSavedFormat.format(saved.name), isError = false)
+                        showStatus(resources.getString(R.string.openvibe_settings_remote_saved, saved.name), isError = false)
                     }.onFailure { err ->
                         remoteDialogError = err.message ?: remoteInvalidMsg
                     }
@@ -887,7 +896,7 @@ fun SettingsScreen(
                 }
             },
             onRequestInstallPermission = { coordinator ->
-                coordinator.requestInstallPermission(context)
+                coordinator.requestInstallPermission()
             },
             onDismiss = { showUpdateSheet = false },
         )
@@ -1040,6 +1049,18 @@ private fun RemoteChamberEditorDialog(
 
     var isTesting by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<ConnectionTestResult?>(null) }
+    var testJob by remember { mutableStateOf<Job?>(null) }
+
+    fun cancelActiveTest() {
+        testJob?.cancel()
+        testJob = null
+        isTesting = false
+        testResult = null
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { testJob?.cancel() }
+    }
 
     OpenCodeAlertDialog(
         onDismissRequest = onDismiss,
@@ -1068,7 +1089,7 @@ private fun RemoteChamberEditorDialog(
                         value = baseUrl,
                         onValueChange = {
                             baseUrl = it
-                            testResult = null
+                            cancelActiveTest()
                         },
                         label = { Text(stringResource(R.string.openvibe_dialog_remote_url_label)) },
                         supportingText = { Text(stringResource(R.string.openvibe_dialog_remote_url_helper)) },
@@ -1121,7 +1142,7 @@ private fun RemoteChamberEditorDialog(
                         onValueChange = {
                             password = it
                             if (it.isNotEmpty()) clearPassword = false
-                            testResult = null
+                            cancelActiveTest()
                         },
                         label = { Text(stringResource(R.string.openvibe_dialog_remote_pw_label)) },
                         supportingText = {
@@ -1193,7 +1214,7 @@ private fun RemoteChamberEditorDialog(
                             role = Role.Checkbox,
                             onValueChange = {
                                 allowInsecureHttp = it
-                                testResult = null
+                                cancelActiveTest()
                             },
                         ),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1226,17 +1247,21 @@ private fun RemoteChamberEditorDialog(
                             )
                             return@OutlinedButton
                         }
+                        testJob?.cancel()
                         isTesting = true
                         testResult = null
-                        scope.launch {
-                            val res = WebSessionAuthenticator.testConnection(
-                                baseUrl = candidateUrl,
-                                password = password.takeIf { it.isNotEmpty() },
-                                username = username,
-                                allowInsecureHttp = allowInsecureHttp,
-                            )
-                            testResult = res
-                            isTesting = false
+                        testJob = scope.launch {
+                            try {
+                                val res = WebSessionAuthenticator.testConnection(
+                                    baseUrl = candidateUrl,
+                                    password = password.takeIf { it.isNotEmpty() },
+                                    username = username,
+                                    allowInsecureHttp = allowInsecureHttp,
+                                )
+                                testResult = res
+                            } finally {
+                                isTesting = false
+                            }
                         }
                     },
                     enabled = !isTesting && baseUrl.isNotBlank(),
@@ -1326,7 +1351,10 @@ private fun OpenVibeUpdateSheetHost(
         downloadProgressPercent = uiState.downloadProgressPercent,
         errorMessage = uiState.errorMessage,
         canInstallPackages = updaterCoordinator.canRequestPackageInstalls(),
-        onSelectChannel = onSetChannel,
+        onSelectChannel = { ch ->
+            updaterCoordinator.clearVerifiedManifest()
+            onSetChannel(ch)
+        },
         onCheckForUpdates = { updaterCoordinator.checkForUpdates(prefs.updaterReleaseChannel) },
         onDownloadAndInstall = { updaterCoordinator.downloadAndInstall() },
         onRequestInstallPermission = { onRequestInstallPermission(updaterCoordinator) },

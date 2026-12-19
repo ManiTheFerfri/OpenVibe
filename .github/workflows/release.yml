@@ -301,6 +301,8 @@ jobs:
             :resilience:testDebugUnitTest \
             :recovery:testDebugUnitTest \
             :updater:testDebugUnitTest \
+            :server:testDebugUnitTest \
+            :devtools:testDebugUnitTest \
             :app:testEmulatorDevDebugUnitTest \
             :app:lintEmulatorDevDebug \
             :app:lintArm64Release \
@@ -676,13 +678,19 @@ jobs:
                   pkg, ver = pkg.strip(), ver.strip()
                   if not pkg or not ver:
                       continue
+                  if ":" in pkg:
+                      pkg_name, pkg_arch = pkg.split(":", 1)
+                      deb_purl = f"pkg:deb/debian/{pkg_name}@{ver}?arch={pkg_arch}&distro=debian-13"
+                  else:
+                      pkg_name = pkg
+                      deb_purl = f"pkg:deb/debian/{pkg_name}@{ver}?distro=debian-13"
                   components.append({
                       "type": "library",
                       "bom-ref": f"deb:debian:{pkg}@{ver}",
                       "group": "debian",
-                      "name": pkg,
+                      "name": pkg_name,
                       "version": ver,
-                      "purl": f"pkg:deb/debian/{pkg}@{ver}?distro=debian-13",
+                      "purl": deb_purl,
                       "properties": [
                           {"name": "openvibe:source", "value": str(pkgs_sidecar)},
                       ],

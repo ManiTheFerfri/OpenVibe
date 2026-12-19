@@ -57,6 +57,22 @@ class ProotProcessScannerTests {
         assertFalse(redacted.contains("bearer-secret-123"))
         assertFalse(redacted.contains("inline-tok"))
         assertTrue(redacted.contains("[REDACTED]"))
+
+        val extended = ProotProcessScanner.redactCmdlineSummary(
+            listOf(
+                "OPENCODE_CONFIG_CONTENT={\n  \"key\": \"multi-line-secret\"\n}",
+                "{\"headers\":{\"x-openvibe-proxy-token\":\"json-tok-99\"}}",
+                "\\\"x-openvibe-proxy-token\\\":\\\"escaped-tok-88\\\"",
+                "api_key=sk-underscore-secret",
+                "apiKey=sk-camel-secret",
+                "Cookie: session=cookie-secret",
+                "--password",
+                "cli-pw-secret",
+            ),
+        )
+        for (secret in listOf("multi-line-secret", "json-tok-99", "escaped-tok-88", "sk-underscore-secret", "sk-camel-secret", "cookie-secret", "cli-pw-secret")) {
+            assertFalse("Secret leaked in summary ($secret): $extended", extended.contains(secret))
+        }
     }
 
     @Test
@@ -94,6 +110,36 @@ class ProotProcessScannerTests {
             listOf("/opt/opencode/bin/opencode", "serve", "--stdio"),
             1004L,
         )
+        writeProc(
+            procRoot,
+            205,
+            10042,
+            listOf("/data/app/libproot.so", "--rootfs=${filesRoot.absolutePath}/rootfs"),
+            1005L,
+        )
+        writeProc(
+            procRoot,
+            206,
+            10042,
+            listOf("/data/app/libproot.so", "-r${filesRoot.absolutePath}/rootfs"),
+            1006L,
+        )
+        writeProc(
+            procRoot,
+            207,
+            10042,
+            listOf(
+                "/bin/sh",
+                "-c",
+                "pw=\$(cat \"\$1\") || exit 1; export OPENCHAMBER_UI_PASSWORD=\"\$pw\"; unset pw; shift; exec \"\$@\"",
+                "_",
+                "/run/openvibe-config/.openchamber-ui-password",
+                "/usr/local/bin/node",
+                "/usr/local/lib/node_modules/@openchamber/web/build/bin/cli.js",
+                "serve",
+            ),
+            1007L,
+        )
 
         // Should NOT match (unrelated processes mentioning filesDir / @openchamber/web, or zombies)
         writeProc(procRoot, 301, 10042, listOf("/system/bin/cat", "${filesRoot.absolutePath}/logs.txt"), 2001L)
@@ -101,6 +147,27 @@ class ProotProcessScannerTests {
         writeProc(procRoot, 303, 10042, listOf("/usr/local/bin/node", "other.js", "--note", "@openchamber/web"), 2003L)
         writeProc(procRoot, 304, 10042, listOf("/opt/opencode/bin/opencode", "serve"), 2004L, state = 'Z')
         writeProc(procRoot, 305, 10042, listOf("/opt/opencode/bin/opencode", "serve"), 2005L, state = 'X')
+        writeProc(
+            procRoot,
+            306,
+            10042,
+            listOf("/bin/sh", "-c", "grep /usr/local/lib/node_modules/@openchamber/web/build/bin/cli.js log.txt"),
+            2006L,
+        )
+        writeProc(
+            procRoot,
+            307,
+            10042,
+            listOf("/usr/local/bin/node", "tool.js", "--ref", "/usr/local/lib/node_modules/@openchamber/web/build/bin/cli.js"),
+            2007L,
+        )
+        writeProc(
+            procRoot,
+            308,
+            10042,
+            listOf("/usr/local/bin/node", "-e", "console.log('/usr/local/lib/node_modules/@openchamber/web/build/bin/cli.js')"),
+            2008L,
+        )
 
         val scanner = ProotProcessScanner(
             filesDir = filesRoot,
@@ -110,7 +177,7 @@ class ProotProcessScannerTests {
             signalSender = { _, _ -> },
         )
         val pids = scanner.findOwnedRuntimeProcesses().map { it.pid }.toSet()
-        assertEquals(setOf(201, 202, 203, 204), pids)
+        assertEquals(setOf(201, 202, 203, 204, 205, 206, 207), pids)
     }
 
     @Test

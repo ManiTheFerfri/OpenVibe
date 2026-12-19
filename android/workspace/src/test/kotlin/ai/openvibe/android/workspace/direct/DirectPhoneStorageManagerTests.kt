@@ -114,6 +114,21 @@ class DirectPhoneStorageManagerTests {
                 Uri.parse("content://com.android.externalstorage.documents/tree/1234-5678%3AAndroid%2Fdata"),
             ),
         )
+        assertNull(
+            mountedSdManager.resolveDocumentTreeUriToPosixPath(
+                Uri.parse("content://com.android.externalstorage.documents/tree/1234-5678%3AAndroid"),
+            ),
+        )
+        assertNull(
+            mountedSdManager.resolveDocumentTreeUriToPosixPath(
+                Uri.parse("content://com.android.externalstorage.documents/tree/primary%3Aandroid"),
+            ),
+        )
+        assertNull(
+            mountedSdManager.resolveDocumentTreeUriToPosixPath(
+                Uri.parse("content://com.android.providers.downloads.documents/tree/raw%3A${Uri.encode("${fakeRoot.absolutePath}\\Download\\myrepo")}"),
+            ),
+        )
 
         // Default checker rejects unmounted secondary volume
         val unmountedManager = DirectPhoneStorageManager(
@@ -197,6 +212,7 @@ class DirectPhoneStorageManagerTests {
             "$fakeRootPath/Android/data/com.example.secret",
             "$fakeRootPath/Android/obb/com.example.game",
             "$fakeRootPath/android/Data",
+            "$fakeRootPath/Android",
             "/storage/DEAD-BEEF/Code",
             "$fakeRootPath/bad:colon",
             "$fakeRootPath/bad\u0000nul",

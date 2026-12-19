@@ -284,8 +284,14 @@ class AssetRootfsVerifyAndExtractor(
                                     }
 
                                     else -> {
-                                        if (target.exists() || isSymlink(target)) {
+                                        if (isSymlink(target)) {
                                             java.nio.file.Files.deleteIfExists(target.toPath())
+                                        } else if (target.exists()) {
+                                            if (target.isDirectory) {
+                                                target.deleteRecursively()
+                                            } else {
+                                                java.nio.file.Files.deleteIfExists(target.toPath())
+                                            }
                                         }
                                         FileOutputStream(target).use { out ->
                                             while (true) {
@@ -459,7 +465,7 @@ class AssetRootfsVerifyAndExtractor(
         if (SafeGuestFileIo.isSymbolicLink(gitConfigFile)) {
             throw SecurityException("Refusing to write .gitconfig through symlink: ${gitConfigFile.path}")
         }
-        val existingUser = parseExistingGitUserSection(gitConfigFile)
+        val existingUser = parseExistingGitUserSection(gitConfigFile, rootHome)
         val resolvedName = SafeGuestFileIo.sanitizeGitUserField(existingUser.first, userName)
         val resolvedEmail = SafeGuestFileIo.sanitizeGitUserField(existingUser.second, userEmail)
         val gitConfigText = buildString {
@@ -501,11 +507,16 @@ class AssetRootfsVerifyAndExtractor(
                 }
             }
         }
-        SafeGuestFileIo.writeRegularFileAtomicNoFollow(gitConfigFile, gitConfigText.toByteArray(Charsets.UTF_8), mode = 0x1A4)
+        SafeGuestFileIo.writeRegularFileAtomicNoFollow(
+            gitConfigFile,
+            gitConfigText.toByteArray(Charsets.UTF_8),
+            mode = 0x1A4,
+            stopAtRoot = rootHome,
+        )
     }
 
-    private fun parseExistingGitUserSection(gitConfig: File): Pair<String?, String?> {
-        val lines = runCatching { SafeGuestFileIo.readRegularFileLinesNoFollow(gitConfig) }.getOrNull()
+    private fun parseExistingGitUserSection(gitConfig: File, stopAtRoot: File): Pair<String?, String?> {
+        val lines = runCatching { SafeGuestFileIo.readRegularFileLinesNoFollow(gitConfig, stopAtRoot = stopAtRoot) }.getOrNull()
             ?: return null to null
         var inUser = false
         var name: String? = null
@@ -579,7 +590,7 @@ class AssetRootfsVerifyAndExtractor(
     private fun sweepLeftoverOldTmpDirs() {
         val children = filesDir.listFiles() ?: return
         for (child in children) {
-            if (child.name.startsWith("rootfs_old_tmp_") && child.isDirectory) {
+            if (child.name.startsWith("rootfs_old_tmp_") && !isSymlink(child) && child.isDirectory) {
                 runCatching {
                     if (!child.deleteRecursively()) {
                         Log.w(TAG, "Failed to sweep leftover backup directory: ${child.path}")

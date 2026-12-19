@@ -566,4 +566,76 @@ class OpenChamberServerManagerTests {
         assertTrue(secondErr.contains("FRESH_RUN_TWO_MARKER"))
         assertFalse("Expected stale logs from prior attempt to be cleared", secondErr.contains("STALE_RUN_ONE_MARKER"))
     }
+
+    @Test
+    fun safeGuestFileIoAndSpecBuilderEnforceValidationCapsAndReservedKeys() {
+        val root = tempDir.newFolder("safe-io-reg")
+        val filesRoot = File(root, "files").apply { mkdirs() }
+        val nativeDir = File(root, "native").apply { mkdirs() }
+        File(nativeDir, "libproot.so").writeText("elf")
+        File(nativeDir, "libproot_loader.so").writeText("elf")
+        File(filesRoot, "rootfs").mkdirs()
+
+        // sanitizeGitUserField rejects backslash, quotes, semicolon, and hash
+        assertEquals("OpenVibe", ai.openvibe.android.engine.runtime.SafeGuestFileIo.sanitizeGitUserField("bad\\", "OpenVibe"))
+        assertEquals("OpenVibe", ai.openvibe.android.engine.runtime.SafeGuestFileIo.sanitizeGitUserField("bad\"name", "OpenVibe"))
+        assertEquals("OpenVibe", ai.openvibe.android.engine.runtime.SafeGuestFileIo.sanitizeGitUserField("bad;name", "OpenVibe"))
+        assertEquals("OpenVibe", ai.openvibe.android.engine.runtime.SafeGuestFileIo.sanitizeGitUserField("bad#name", "OpenVibe"))
+
+        // readRegularFileLinesNoFollow rejects files exceeding maxBytes
+        val bigFile = File(root, "big.txt").apply { writeBytes(ByteArray(1024) { 'a'.code.toByte() }) }
+        assertTrue(
+            ai.openvibe.android.engine.runtime.SafeGuestFileIo.readRegularFileLinesNoFollow(bigFile, maxBytes = 128L) == null,
+        )
+
+        // OpenChamberLaunchSpecBuilder rejects empty/NUL/newline password & reserved/NUL thermal env overrides
+        val cfg = GuestConfigSynthesizer { "[RULES]\n" }.synthesizeOpenCodeV2Config(
+            interceptorPort = 4097,
+            proxyToken = "tok123",
+            activeProfile = ApiProfile.ZEN_FREE_TIER,
+            activeModelId = "opencode/big-pickle",
+            enableExperimentalLsp = false,
+            totalRamBytes = 6L * 1024L * 1024L * 1024L,
+            guestConfigDir = File(filesRoot, "runtime/guest_config"),
+        )
+        val builder = OpenChamberLaunchSpecBuilder(
+            filesDir = filesRoot,
+            nativeLibraryDir = nativeDir,
+            kernelReleaseProvider = { "5.15.0" },
+            primaryAbiProvider = { "arm64-v8a" },
+            procStatReadableProvider = { true },
+        )
+        for (badPw in listOf("", "pw\u0000x", "pw\n", "pw\r")) {
+            val failed = runCatching {
+                builder.buildLaunchSpec(
+                    port = 4197,
+                    synthesizedConfig = cfg,
+                    workspaceGuestDir = "/root/projects-private",
+                    workspaceHostDir = root.absolutePath,
+                    uiPassword = badPw,
+                    totalRamBytes = 6L * 1024L * 1024L * 1024L,
+                )
+            }
+            assertTrue("Expected bad password rejected", failed.isFailure)
+        }
+        for (badEnv in listOf(
+            mapOf("LD_PRELOAD" to "/evil.so"),
+            mapOf("NODE_OPTIONS" to "--eval 1"),
+            mapOf("OPENCHAMBER_UI_PASSWORD" to "hijack"),
+            mapOf("OPENCODE_CONFIG" to "/evil.json"),
+            mapOf("SAFE_KEY" to "val\u0000bad"),
+        )) {
+            val failed = runCatching {
+                builder.buildLaunchSpec(
+                    port = 4197,
+                    synthesizedConfig = cfg,
+                    workspaceGuestDir = "/root/projects-private",
+                    workspaceHostDir = root.absolutePath,
+                    totalRamBytes = 6L * 1024L * 1024L * 1024L,
+                    thermalEnvOverrides = badEnv,
+                )
+            }
+            assertTrue("Expected bad thermal env override rejected: $badEnv", failed.isFailure)
+        }
+    }
 }

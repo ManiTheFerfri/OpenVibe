@@ -280,7 +280,9 @@ class ProotSeccompSelfTester(
         const val STAGE_B_TIMEOUT_MS = 20_000L
         private const val AT_HWCAP = 16L
         private const val HWCAP_CRC32 = 1L shl 7
-        private val SIGSYS_OUTPUT_REGEX = Regex("""(?:\bBad system call\b|\bSIGSYS\b|\bsignal\s+31\b)""")
+        private val SIGSYS_OUTPUT_REGEX = Regex(
+            pattern = """(?:(?i:\bBad system call\b)|\bSIGSYS\b|(?i:\bsignal\s+31\b))""",
+        )
 
         fun isSigsysExit(exitCode: Int, output: String): Boolean =
             exitCode == 159 || SIGSYS_OUTPUT_REGEX.containsMatchIn(output)

@@ -54,14 +54,27 @@ internal object SafeGuestFileIo {
         return true
     }
 
+    private const val DEFAULT_MAX_READ_BYTES = 256L * 1024L
+
+    private fun isUnmockedAndroidStub(t: Throwable): Boolean {
+        if (t is UnsupportedOperationException || t is UnsatisfiedLinkError) return true
+        return t is RuntimeException && (t.message?.contains("not mocked", ignoreCase = true) == true)
+    }
+
+    private fun hasDisallowedGitUserChar(s: String): Boolean =
+        s.any {
+            it.code < 0x20 || it.code == 0x7F ||
+                it == '[' || it == ']' || it == '\\' || it == '"' || it == ';' || it == '#'
+        }
+
     fun sanitizeGitUserField(raw: String?, fallback: String): String {
-        val cleanedFallback = if (fallback.any { it.code < 0x20 || it.code == 0x7F || it == '[' || it == ']' }) {
+        val cleanedFallback = if (hasDisallowedGitUserChar(fallback)) {
             "OpenVibe"
         } else {
             fallback.trim().ifEmpty { "OpenVibe" }
         }
         if (raw == null) return cleanedFallback
-        if (raw.any { it.code < 0x20 || it.code == 0x7F || it == '[' || it == ']' }) {
+        if (hasDisallowedGitUserChar(raw)) {
             return cleanedFallback
         }
         val cleaned = raw.trim()
@@ -71,9 +84,37 @@ internal object SafeGuestFileIo {
     fun isSymbolicLink(file: File): Boolean =
         Files.isSymbolicLink(file.toPath())
 
-    fun readRegularFileLinesNoFollow(file: File): List<String>? {
+    fun hasAncestorSymlink(file: File, stopAtRoot: File? = null): Boolean {
+        val parent = file.parentFile?.toPath()?.toAbsolutePath()?.normalize() ?: return false
+        if (stopAtRoot == null) {
+            return Files.isSymbolicLink(parent)
+        }
+        val normalizedRoot = stopAtRoot.toPath().toAbsolutePath().normalize()
+        // Only walk upward when stopAtRoot is actually an ancestor of parent (or equal to it),
+        // avoiding false positives on OS-managed symlinks like /data/user/0 -> /data/data.
+        if (!parent.startsWith(normalizedRoot)) {
+            return Files.isSymbolicLink(parent)
+        }
+        var current: java.nio.file.Path? = parent
+        while (current != null) {
+            if (Files.isSymbolicLink(current)) {
+                return true
+            }
+            if (current == normalizedRoot) {
+                break
+            }
+            current = current.parent
+        }
+        return false
+    }
+
+    fun readRegularFileLinesNoFollow(
+        file: File,
+        maxBytes: Long = DEFAULT_MAX_READ_BYTES,
+        stopAtRoot: File? = null,
+    ): List<String>? {
         val parent = file.parentFile ?: return null
-        if (isSymbolicLink(parent) || isSymbolicLink(file)) {
+        if (hasAncestorSymlink(file, stopAtRoot) || isSymbolicLink(parent) || isSymbolicLink(file)) {
             return null
         }
         if (!Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
@@ -93,29 +134,39 @@ internal object SafeGuestFileIo {
                     return null
                 }
                 throw err
-            } catch (_: UnsupportedOperationException) {
-                null
-            } catch (_: UnsatisfiedLinkError) {
-                null
+            } catch (t: Throwable) {
+                if (isUnmockedAndroidStub(t)) null else throw t
             }
             if (fd != null && fd.valid()) {
                 val stat = try {
                     Os.fstat(fd)
-                } catch (_: Throwable) {
-                    null
+                } catch (err: ErrnoException) {
+                    return null
+                } catch (t: Throwable) {
+                    if (isUnmockedAndroidStub(t)) null else return null
                 }
                 // Guard against stubbed StructStat(st_mode = 0) under Robolectric/host JVM.
                 if (stat != null && stat.st_mode != 0 && !OsConstants.S_ISREG(stat.st_mode)) {
                     return null
                 }
+                if (stat != null && stat.st_size > maxBytes) {
+                    return null
+                }
                 ownedByStream = true
-                return FileInputStream(fd).bufferedReader(Charsets.UTF_8).use { it.readLines() }
+                return FileInputStream(fd).use { input -> readUtf8LinesBounded(input, maxBytes) }
             }
             // JVM / Robolectric fallback where android.system.Os.open is a stub.
-            if (isSymbolicLink(parent) || isSymbolicLink(file) || !Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            if (hasAncestorSymlink(file, stopAtRoot) || isSymbolicLink(parent) || isSymbolicLink(file) ||
+                !Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)
+            ) {
                 return null
             }
-            return Files.readAllLines(file.toPath(), Charsets.UTF_8)
+            if (Files.size(file.toPath()) > maxBytes) {
+                return null
+            }
+            return Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS).use { input ->
+                readUtf8LinesBounded(input, maxBytes)
+            }
         } finally {
             if (fd != null && fd.valid() && !ownedByStream) {
                 runCatching { Os.close(fd) }
@@ -123,15 +174,34 @@ internal object SafeGuestFileIo {
         }
     }
 
-    fun writeRegularFileAtomicNoFollow(target: File, bytes: ByteArray, mode: Int) {
+    private fun readUtf8LinesBounded(input: java.io.InputStream, maxBytes: Long): List<String>? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toString(Charsets.UTF_8.name()).lineSequence().toList()
+    }
+
+    fun writeRegularFileAtomicNoFollow(
+        target: File,
+        bytes: ByteArray,
+        mode: Int,
+        stopAtRoot: File? = null,
+    ) {
         val parent = target.parentFile ?: throw IOException("Target has no parent directory: $target")
-        if (isSymbolicLink(parent)) {
+        if (hasAncestorSymlink(target, stopAtRoot) || isSymbolicLink(parent)) {
             throw SecurityException("Refusing to write inside symlinked directory: ${parent.path}")
         }
         if (!parent.exists() && !parent.mkdirs() && !parent.exists()) {
             throw IOException("Failed to create parent directory: $parent")
         }
-        if (isSymbolicLink(parent)) {
+        if (hasAncestorSymlink(target, stopAtRoot) || isSymbolicLink(parent)) {
             throw SecurityException("Refusing to write inside symlinked directory: ${parent.path}")
         }
         if (isSymbolicLink(target)) {
@@ -159,10 +229,8 @@ internal object SafeGuestFileIo {
                         throw SecurityException("Refusing to open symlink temp file: ${tempFile.path}")
                     }
                     throw err
-                } catch (_: UnsupportedOperationException) {
-                    null
-                } catch (_: UnsatisfiedLinkError) {
-                    null
+                } catch (t: Throwable) {
+                    if (isUnmockedAndroidStub(t)) null else throw t
                 }
 
                 if (fd != null && fd.valid()) {
@@ -193,21 +261,27 @@ internal object SafeGuestFileIo {
                 }
             }
 
-            if (isSymbolicLink(parent) || isSymbolicLink(target)) {
+            if (hasAncestorSymlink(target, stopAtRoot) || isSymbolicLink(parent) || isSymbolicLink(target)) {
                 throw SecurityException("Refusing atomic rename onto symlink: ${target.path}")
             }
 
+            var fallbackToFilesMove = false
             try {
                 Os.rename(tempFile.absolutePath, target.absolutePath)
+                // Robolectric shadows Os.rename as a no-op; detect by verifying temp file still exists.
                 if (tempFile.exists()) {
-                    Files.move(
-                        tempFile.toPath(),
-                        target.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE,
-                    )
+                    fallbackToFilesMove = true
                 }
-            } catch (_: Throwable) {
+            } catch (err: ErrnoException) {
+                throw err
+            } catch (t: Throwable) {
+                if (isUnmockedAndroidStub(t)) {
+                    fallbackToFilesMove = true
+                } else {
+                    throw t
+                }
+            }
+            if (fallbackToFilesMove) {
                 Files.move(
                     tempFile.toPath(),
                     target.toPath(),

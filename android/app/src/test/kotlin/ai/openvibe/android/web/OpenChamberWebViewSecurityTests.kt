@@ -98,4 +98,19 @@ class OpenChamberWebViewSecurityTests {
         assertFalse("Must not use substring *=voice", script.contains("*=\"voice\""))
         assertTrue("Must use word-match ~=voice", script.contains("~=\"voice\""))
     }
+
+    @Test
+    fun accessorySlashFallbackUsesPrototypeSetterAndReserveFileIsExclusive() {
+        val fallback = OpenChamberWebView.ACCESSORY_SLASH_JS_FALLBACK
+        assertTrue(fallback.contains("HTMLInputElement.prototype"))
+        assertTrue(fallback.contains("HTMLTextAreaElement.prototype"))
+        assertTrue(fallback.contains("getOwnPropertyDescriptor"))
+
+        val dir = tempDir.newFolder("reserve-dl")
+        val f1 = OpenChamberWebView.reserveUniqueDownloadFile(dir, "export.txt")
+        val f2 = OpenChamberWebView.reserveUniqueDownloadFile(dir, "export.txt")
+        assertEquals("export.txt", f1.name)
+        assertEquals("export (1).txt", f2.name)
+        assertTrue(f1.exists() && f2.exists())
+    }
 }

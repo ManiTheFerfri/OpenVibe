@@ -52,6 +52,9 @@ class OpenChamberLaunchSpecBuilder(
         thermalEnvOverrides: Map<String, String> = ThermalMitigationRegistry.directives.value.guestEnvOverrides,
     ): OpenChamberLaunchSpec {
         require(port in 1..65535) { "Invalid OpenChamber port: $port" }
+        require(uiPassword.isNotEmpty() && uiPassword.none { it == '\u0000' || it == '\r' || it == '\n' }) {
+            "Invalid OpenChamber UI password: must be non-empty and free of NUL/CR/LF characters"
+        }
         val cleanWorkDir = workspaceGuestDir.trim().ifEmpty { "/root/projects-private" }
 
         val prootBin = File(nativeLibraryDir, "libproot.so")
@@ -83,8 +86,9 @@ class OpenChamberLaunchSpecBuilder(
         val uiPasswordFile = File(synthesizedConfig.configDir, UI_PASSWORD_FILENAME)
         SafeGuestFileIo.writeRegularFileAtomicNoFollow(
             target = uiPasswordFile,
-            bytes = "$uiPassword\n".toByteArray(Charsets.UTF_8),
+            bytes = uiPassword.toByteArray(Charsets.UTF_8),
             mode = 256, // 0400
+            stopAtRoot = filesDir,
         )
 
         val (maj, min, pat) = ProotSeccompSelfTester.parseKernelMajorMinorPatch(kernelReleaseProvider())
@@ -181,6 +185,12 @@ class OpenChamberLaunchSpecBuilder(
             add("OPENCODE_DISABLE_FFF=1")
             add("OPENCODE_DISABLE_AUTOUPDATE=true")
             for ((key, value) in thermalEnvOverrides.toSortedMap()) {
+                require(key !in RESERVED_THERMAL_OVERRIDE_KEYS) {
+                    "Refusing reserved environment override key: $key"
+                }
+                require(!value.contains('\u0000')) {
+                    "Refusing NUL character in environment override value for key: $key"
+                }
                 if (key.isNotBlank() && !key.contains('=') && !key.contains('\u0000')) {
                     add("$key=$value")
                 }
@@ -272,5 +282,11 @@ class OpenChamberLaunchSpecBuilder(
 
     companion object {
         const val UI_PASSWORD_FILENAME = ".openchamber-ui-password"
+        private val RESERVED_THERMAL_OVERRIDE_KEYS = setOf(
+            "NODE_OPTIONS",
+            "OPENCHAMBER_UI_PASSWORD",
+            "OPENCODE_CONFIG",
+            "LD_PRELOAD",
+        )
     }
 }

@@ -144,7 +144,9 @@ class RemoteChamberStore(
         _catalogError.value = null
     }
 
-    suspend fun getPassword(id: String): String? = vault.getSecret(passwordSlotFor(id))
+    suspend fun getPassword(id: String): String? = mutex.withLock {
+        vault.getSecret(passwordSlotFor(id))
+    }
 
     suspend fun markUsed(id: String, nowEpochMs: Long = System.currentTimeMillis()) = mutex.withLock {
         val existing = runCatching { readCatalogLocked(nowEpochMs) }.getOrElse { err ->
@@ -166,8 +168,10 @@ class RemoteChamberStore(
             .getOrElse { err ->
                 val quarantineSlot = "$CATALOG_SLOT_ID.corrupt.$nowEpochMs"
                 if (raw != lastQuarantinedRaw) {
-                    runCatching { vault.putSecret(quarantineSlot, raw) }
-                    lastQuarantinedRaw = raw
+                    val saved = runCatching { vault.putSecret(quarantineSlot, raw) }.isSuccess
+                    if (saved) {
+                        lastQuarantinedRaw = raw
+                    }
                 }
                 val message = "Remote chamber catalog is corrupted and was preserved at '$quarantineSlot' without overwriting."
                 _catalogError.value = message
@@ -212,15 +216,9 @@ class RemoteChamberStore(
             val isDefaultPort = (scheme == "http" && origin.effectivePort == 80) ||
                 (scheme == "https" && origin.effectivePort == 443)
             val rebuiltPort = if (isDefaultPort) -1 else origin.effectivePort
-            URI(
-                scheme,
-                null,
-                formattedHost,
-                rebuiltPort,
-                uri.path?.trimEnd('/')?.takeIf { it.isNotEmpty() },
-                null,
-                null,
-            ).toString().trimEnd('/')
+            val rawPath = uri.rawPath?.trimEnd('/')?.takeIf { it.isNotEmpty() }.orEmpty()
+            val portPart = if (isDefaultPort) "" else ":${origin.effectivePort}"
+            "$scheme://$formattedHost$portPart$rawPath".trimEnd('/')
         }
 
         private val EXPLICIT_SCHEME_REGEX = Regex("^[A-Za-z][A-Za-z0-9+.-]*://")

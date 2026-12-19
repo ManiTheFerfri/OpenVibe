@@ -436,6 +436,11 @@ class OpenChamberServerManager(
                 }
 
                 if (healthyStatus != null) {
+                    currentCoroutineContext().ensureActive()
+                    if (startGeneration.get() != myGen) {
+                        stopLocked(reapOrphans = true)
+                        throw CancellationException("OpenChamber start superseded")
+                    }
                     if (seccompCompat && !prefs.prootDisableSeccompCompat) {
                         preferencesRepository.setSeccompState(
                             disableSeccompCompat = true,
@@ -515,6 +520,8 @@ class OpenChamberServerManager(
         monitorJob = scope.launch {
             var lastOpenCodeReady = (_state.value as? OpenChamberServerState.Running)?.opencodeReady == true
             var consecutiveHealthFailures = 0
+            val healthySinceElapsedMs = clock.elapsedRealtime()
+            var crashCountResetDone = false
             while (isActive && activeProcess === watchedProcess) {
                 val intervalMs = when {
                     !EngineControlBridge.isAppInForeground -> BACKGROUND_HEALTH_PAUSED_INTERVAL_MS
@@ -541,9 +548,6 @@ class OpenChamberServerManager(
                         }
                     }
                     break
-                }
-                if (!EngineControlBridge.isAppInForeground && lastOpenCodeReady) {
-                    continue
                 }
                 val probeResult = healthProber.probeHealthWithDiagnostic(spec.port)
                 val health = probeResult.status
@@ -582,6 +586,10 @@ class OpenChamberServerManager(
                     break
                 }
                 consecutiveHealthFailures = 0
+                if (!crashCountResetDone && (clock.elapsedRealtime() - healthySinceElapsedMs) >= HEALTHY_UPTIME_RESET_MS) {
+                    crashCountResetDone = true
+                    oomOrCrashCount.set(0)
+                }
                 if (health.isOpenCodeReady != lastOpenCodeReady) {
                     lastOpenCodeReady = health.isOpenCodeReady
                     val cur = _state.value
@@ -632,7 +640,7 @@ class OpenChamberServerManager(
         if (SafeGuestFileIo.isSymbolicLink(gitConfigFile)) {
             throw SecurityException("Refusing to write .gitconfig through symlink: ${gitConfigFile.path}")
         }
-        val existing = parseExistingGitUser(gitConfigFile)
+        val existing = parseExistingGitUser(gitConfigFile, guestHomeDir)
         val resolvedName = SafeGuestFileIo.sanitizeGitUserField(existing.first, userName)
         val resolvedEmail = SafeGuestFileIo.sanitizeGitUserField(existing.second, userEmail)
         val safeDirs = linkedSetOf(
@@ -668,11 +676,16 @@ class OpenChamberServerManager(
                 }
             }
         }
-        SafeGuestFileIo.writeRegularFileAtomicNoFollow(gitConfigFile, text.toByteArray(Charsets.UTF_8), mode = 420) // 0644
+        SafeGuestFileIo.writeRegularFileAtomicNoFollow(
+            gitConfigFile,
+            text.toByteArray(Charsets.UTF_8),
+            mode = 420, // 0644
+            stopAtRoot = guestHomeDir,
+        )
     }
 
-    private fun parseExistingGitUser(gitConfig: File): Pair<String?, String?> {
-        val lines = runCatching { SafeGuestFileIo.readRegularFileLinesNoFollow(gitConfig) }.getOrNull()
+    private fun parseExistingGitUser(gitConfig: File, stopAtRoot: File): Pair<String?, String?> {
+        val lines = runCatching { SafeGuestFileIo.readRegularFileLinesNoFollow(gitConfig, stopAtRoot = stopAtRoot) }.getOrNull()
             ?: return null to null
         var inUser = false
         var name: String? = null
@@ -699,7 +712,8 @@ class OpenChamberServerManager(
         private const val HEALTH_POLL_MID_MS = 250L
         private const val HEALTH_POLL_SLOW_MS = 500L
         private const val BACKGROUND_HEALTH_INTERVAL_MS = 2_500L
-        private const val BACKGROUND_HEALTH_PAUSED_INTERVAL_MS = 5_000L
+        private const val BACKGROUND_HEALTH_PAUSED_INTERVAL_MS = 15_000L
+        private const val HEALTHY_UPTIME_RESET_MS = 60_000L
         private const val MAX_CONSECUTIVE_HEALTH_FAILURES = 6
         private const val MAX_LOG_LINES = 300
         private const val DESKTOP_NOTIFY_MARKER = "[OpenChamberDesktopNotify]"

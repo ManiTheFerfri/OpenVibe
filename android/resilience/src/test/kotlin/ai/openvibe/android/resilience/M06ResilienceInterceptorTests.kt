@@ -86,6 +86,9 @@ class M06ResilienceInterceptorTests {
         assertTrue(guard.validateUrlAndResolvedIps("https://evil-meta.test/v1".toHttpUrl(), allowLanOptIn = true).isFailure)
         assertTrue(guard.validateUrlAndResolvedIps("https://evil-lan.test/v1".toHttpUrl(), allowLanOptIn = true).isSuccess)
         assertTrue(guard.validateUrlAndResolvedIps("https://public.test/v1".toHttpUrl(), allowLanOptIn = false).isSuccess)
+        // Plain HTTP is only allowed for private LAN addresses even when allowLanOptIn = true
+        assertTrue(guard.validateUrlAndResolvedIps("http://evil-lan.test/v1".toHttpUrl(), allowLanOptIn = true).isSuccess)
+        assertTrue(guard.validateUrlAndResolvedIps("http://public.test/v1".toHttpUrl(), allowLanOptIn = true).isFailure)
     }
 
     @Test

@@ -126,6 +126,7 @@ class DirectPhoneStorageManager(
             DOWNLOADS_AUTHORITY -> {
                 if (!docId.startsWith("raw:", ignoreCase = true)) return null
                 val rawPath = docId.substring(4)
+                if (rawPath.indexOf('\\') >= 0) return null
                 normalizePosixPath(rawPath) ?: return null
             }
 
@@ -354,7 +355,10 @@ class DirectPhoneStorageManager(
         val rootPrefix = volumeRoot.trimEnd('/')
         if (!path.startsWith("$rootPrefix/")) return false
         val relParts = path.removePrefix("$rootPrefix/").split('/').filter { it.isNotEmpty() }
-        if (relParts.size < 2) return false
+        if (relParts.isEmpty()) return false
+        if (relParts.size == 1) {
+            return relParts[0].equals("Android", ignoreCase = true)
+        }
         return relParts[0].equals("Android", ignoreCase = true) &&
             (relParts[1].equals("data", ignoreCase = true) || relParts[1].equals("obb", ignoreCase = true))
     }
@@ -431,7 +435,7 @@ class DirectPhoneStorageManager(
     }
 
     private fun normalizePosixPath(raw: String): String? {
-        val trimmed = raw.trim()
+        val trimmed = raw.trimStart()
         if (!trimmed.startsWith("/") || hasDisallowedBindPathChars(trimmed)) return null
         val parts = trimmed.split('/').filter { it.isNotEmpty() && it != "." }
         if (parts.any { it == ".." }) return null

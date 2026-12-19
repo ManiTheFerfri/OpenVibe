@@ -14,7 +14,9 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URI
 import java.net.URL
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -41,9 +43,16 @@ data class ConnectionTestResult(
  * and password-protected remote chambers skip the web login prompt seamlessly.
  */
 object WebSessionAuthenticator {
-    private val httpExecutor = Executors.newCachedThreadPool { runnable ->
-        Thread(runnable, "OpenVibe-WebAuth").apply { isDaemon = true }
-    }
+    private val httpExecutor = ThreadPoolExecutor(
+        4,
+        4,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(32),
+        { runnable ->
+            Thread(runnable, "OpenVibe-WebAuth").apply { isDaemon = true }
+        },
+    ).apply { allowCoreThreadTimeOut(true) }
     private val cancelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     suspend fun authenticateSession(
@@ -111,6 +120,24 @@ object WebSessionAuthenticator {
         val host = origin.normalizedHost
         val isHttps = scheme == "https"
         val isLoopback = AllowedOrigin.isLoopbackHost(host)
+        if (AllowedOrigin.isBlockedMetadataOrUnspecifiedHost(host)) {
+            return@withContext ConnectionTestResult(
+                ok = false,
+                latencyMs = 0L,
+                isHttps = isHttps,
+                isLoopback = isLoopback,
+                message = "Server host '$host' is blocked for security reasons.",
+            )
+        }
+        if (isLoopback && origin.effectivePort in AllowedOrigin.OPENVIBE_RESERVED_LOCAL_PORTS) {
+            return@withContext ConnectionTestResult(
+                ok = false,
+                latencyMs = 0L,
+                isHttps = isHttps,
+                isLoopback = true,
+                message = "Loopback port ${origin.effectivePort} is reserved for OpenVibe's local engine and proxies.",
+            )
+        }
         if (!isHttps && !isLoopback && !allowInsecureHttp) {
             return@withContext ConnectionTestResult(
                 ok = false,
@@ -318,11 +345,17 @@ object WebSessionAuthenticator {
                     .firstOrNull { it.key.equals("Location", ignoreCase = true) }
                     ?.value?.firstOrNull()
 
-                if (setCookies.isNotEmpty()) {
+                val outcome = mapPostAuthResponse(
+                    code = code,
+                    setCookies = setCookies,
+                    location = location,
+                    expectedOrigin = origin,
+                )
+                if (outcome == WebAuthOutcome.Authenticated && setCookies.isNotEmpty()) {
                     onSetCookies(setCookies)
                 }
 
-                mapPostAuthResponse(code = code, setCookies = setCookies, location = location)
+                outcome
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -409,24 +442,46 @@ object WebSessionAuthenticator {
         }
     }
 
+    private val MAX_AGE_REGEX = Regex("(?i)(?:^|;)\\s*max-age\\s*=\\s*(-?\\d+)")
+
     internal fun mapPostAuthResponse(
         code: Int,
         setCookies: List<String>,
         location: String?,
+        expectedOrigin: AllowedOrigin? = null,
     ): WebAuthOutcome = when (code) {
         in 200..299 -> WebAuthOutcome.Authenticated
         302, 303 -> {
             val hasCookie = setCookies.any { header ->
                 val pair = header.substringBefore(';').trim()
                 val eq = pair.indexOf('=')
-                eq > 0 && eq < pair.length - 1
+                if (eq <= 0 || eq >= pair.length - 1) return@any false
+                val maxAge = MAX_AGE_REGEX.find(header)?.groupValues?.get(1)?.toLongOrNull()
+                if (maxAge != null && maxAge <= 0L) return@any false
+                true
             }
-            val locLower = location.orEmpty().lowercase()
+            val rawLoc = location.orEmpty().trim()
+            val locLower = rawLoc.lowercase()
             val redirectsToLoginOrError =
                 locLower.contains("/login") ||
+                    locLower.contains("/signin") ||
                     locLower.contains("?error=") ||
                     locLower.contains("&error=")
-            if (hasCookie && !redirectsToLoginOrError) {
+            val isCrossOriginRedirect = expectedOrigin != null && rawLoc.isNotEmpty() && run {
+                when {
+                    rawLoc.startsWith("//") -> {
+                        val abs = AllowedOrigin.parse("${expectedOrigin.scheme}:$rawLoc")
+                        abs == null || abs != expectedOrigin
+                    }
+                    locLower.startsWith("http://") || locLower.startsWith("https://") -> {
+                        val abs = AllowedOrigin.parse(rawLoc)
+                        abs == null || abs != expectedOrigin
+                    }
+                    rawLoc.contains("://") -> true
+                    else -> false
+                }
+            }
+            if (hasCookie && !redirectsToLoginOrError && !isCrossOriginRedirect) {
                 WebAuthOutcome.Authenticated
             } else {
                 WebAuthOutcome.NeedsCredentials(

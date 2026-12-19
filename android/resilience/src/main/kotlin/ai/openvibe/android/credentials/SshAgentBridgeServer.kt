@@ -4,6 +4,11 @@ package ai.openvibe.android.credentials
 import ai.opencode.core.dependencies.AppContext
 import ai.opencode.core.dependencies.DependencyKey
 import ai.opencode.core.dependencies.dependency
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
@@ -14,8 +19,12 @@ import java.io.OutputStream
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.security.Signature
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -43,6 +52,8 @@ class SshAgentBridgeServer(
     private var serverBinding: UnixSocketServerBinding? = null
     private var acceptThread: Thread? = null
     private var workerPool: ExecutorService? = null
+    private val approvalScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeApprovalJobs = ConcurrentHashMap.newKeySet<Job>()
 
     @Volatile
     var activeProjectUuidLookup: () -> String = activeProjectUuidProvider
@@ -84,6 +95,9 @@ class SshAgentBridgeServer(
     fun stop() {
         synchronized(this) {
             if (!running.getAndSet(false)) return
+            val jobs = activeApprovalJobs.toList()
+            activeApprovalJobs.clear()
+            jobs.forEach { it.cancel() }
             runCatching { serverBinding?.close() }
             serverBinding = null
             acceptThread?.interrupt()
@@ -152,19 +166,11 @@ class SshAgentBridgeServer(
         buf.int // flags
 
         val record = catalogStore.findSshCredentialByWireBlob(keyBlob) ?: return byteArrayOf(SSH_AGENT_FAILURE)
-        val granted = try {
-            runBlocking {
-                credentialHelperServer.acquireOrCheckSshGrant(
-                    projectUuid = activeProjectUuidLookup(),
-                    record = record,
-                    boundHostkeySha256 = session.boundHostkeySha256,
-                    timeoutOverrideMs = SSH_SIGN_APPROVAL_TIMEOUT_MS,
-                )
-            }
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            false
-        }
+        val granted = awaitSshGrantCancellable(
+            projectUuid = activeProjectUuidLookup(),
+            record = record,
+            boundHostkeySha256 = session.boundHostkeySha256,
+        )
         if (!granted) {
             return byteArrayOf(SSH_AGENT_FAILURE)
         }
@@ -185,6 +191,46 @@ class SshAgentBridgeServer(
         out.write(SSH_AGENT_SIGN_RESPONSE.toInt())
         CredentialVaultCatalogStore.writeSshString(out, sshSigBlob)
         return out.toByteArray()
+    }
+
+    private fun awaitSshGrantCancellable(
+        projectUuid: String,
+        record: SshP256CredentialRecord,
+        boundHostkeySha256: String?,
+    ): Boolean {
+        val future = CompletableFuture<Boolean>()
+        val job = approvalScope.launch {
+            try {
+                val ok = credentialHelperServer.acquireOrCheckSshGrant(
+                    projectUuid = projectUuid,
+                    record = record,
+                    boundHostkeySha256 = boundHostkeySha256,
+                    timeoutOverrideMs = SSH_SIGN_APPROVAL_TIMEOUT_MS,
+                )
+                future.complete(ok)
+            } catch (t: Throwable) {
+                future.complete(false)
+            }
+        }
+        activeApprovalJobs.add(job)
+        return try {
+            future.get(SSH_SIGN_APPROVAL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            job.cancel()
+            false
+        } catch (_: TimeoutException) {
+            job.cancel()
+            false
+        } catch (_: Throwable) {
+            job.cancel()
+            false
+        } finally {
+            activeApprovalJobs.remove(job)
+            if (!future.isDone) {
+                job.cancel()
+            }
+        }
     }
 
     private fun handlePeer(peer: UnixAcceptedPeer) {
@@ -230,7 +276,7 @@ class SshAgentBridgeServer(
         const val EXTENSION_SESSION_BIND = "session-bind@openssh.com"
         const val MAX_SSH_AGENT_PACKET_BYTES: Int = 256 * 1024
         const val SSH_SOCKET_READ_TIMEOUT_MS: Int = 30_000
-        const val SSH_SIGN_APPROVAL_TIMEOUT_MS: Long = 120_000L
+        const val SSH_SIGN_APPROVAL_TIMEOUT_MS: Long = 30_000L
 
         fun readPacket(input: InputStream): ByteArray? {
             val lenBuf = ByteArray(4)

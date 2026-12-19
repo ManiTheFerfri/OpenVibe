@@ -337,9 +337,11 @@ fun HomeScreen(
                                     val text = if (recentLogs.isEmpty()) {
                                         emptyLogsText
                                     } else {
-                                        recentLogs.takeLast(120).joinToString("\n")
+                                        recentLogs.takeLast(16).joinToString("\n")
                                     }
-                                    SelectionContainer {
+                                    SelectionContainer(
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
                                         Text(
                                             text = text,
                                             fontFamily = OpenCodeFonts.jetbrainsMono,
@@ -348,8 +350,6 @@ fun HomeScreen(
                                             color = colors.secondaryText,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .heightIn(max = 260.dp)
-                                                .verticalScroll(rememberScrollState())
                                                 .horizontalScroll(rememberScrollState())
                                                 .padding(10.dp),
                                         )

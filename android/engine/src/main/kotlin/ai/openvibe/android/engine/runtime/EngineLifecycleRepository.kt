@@ -333,9 +333,14 @@ class EngineLifecycleRepository(
         return true
     }
 
-    fun shouldAutoStopBackgroundIdleService(isAppInForeground: Boolean): Boolean {
+    fun shouldAutoStopBackgroundIdleService(
+        isAppInForeground: Boolean,
+        hasActiveInFlightCalls: Boolean = false,
+    ): Boolean {
         val cur = _snapshot.value
-        if (isAppInForeground || cur.runtimeState != EngineRuntimeState.READY_IDLE) return false
+        if (isAppInForeground || hasActiveInFlightCalls || cur.runtimeState != EngineRuntimeState.READY_IDLE) {
+            return false
+        }
         val idleSince = cur.enteredReadyIdleElapsedMs
         return idleSince > 0L && (clock.elapsedRealtime() - idleSince) >= IDLE_BACKGROUND_SHUTDOWN_MS
     }

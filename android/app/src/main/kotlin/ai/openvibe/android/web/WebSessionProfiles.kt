@@ -48,22 +48,32 @@ object WebSessionProfiles {
             if (profile != null) {
                 val setProfileResult = runCatching { WebViewCompat.setProfile(webView, name) }
                 if (setProfileResult.isSuccess) {
-                    val cm = runCatching { profile.cookieManager }.getOrElse { CookieManager.getInstance() }
-                    cm.setAcceptCookie(true)
-                    // Local loopback engine never needs third-party cookies; isolated remote profiles
-                    // allow them so SSO / Cloudflare Access cross-subdomain flows can complete.
-                    cm.setAcceptThirdPartyCookies(webView, !isLocal)
-                    return WebProfileHandle(
-                        profileName = name,
-                        isIsolatedMultiProfile = true,
-                        cookieManager = cm,
+                    val cm = runCatching { profile.cookieManager }
+                        .onFailure {
+                            Log.w(
+                                TAG,
+                                "profile.cookieManager failed for '$name'; refusing to report isolated multi-profile: ${it.message}",
+                            )
+                        }
+                        .getOrNull()
+                    if (cm != null) {
+                        cm.setAcceptCookie(true)
+                        // Local loopback engine never needs third-party cookies; isolated remote profiles
+                        // allow them so SSO / Cloudflare Access cross-subdomain flows can complete.
+                        cm.setAcceptThirdPartyCookies(webView, !isLocal)
+                        return WebProfileHandle(
+                            profileName = name,
+                            isIsolatedMultiProfile = true,
+                            cookieManager = cm,
+                        )
+                    }
+                } else {
+                    Log.w(
+                        TAG,
+                        "WebViewCompat.setProfile('$name') failed; falling back to shared Default profile: " +
+                            "${setProfileResult.exceptionOrNull()?.message}",
                     )
                 }
-                Log.w(
-                    TAG,
-                    "WebViewCompat.setProfile('$name') failed; falling back to shared Default profile: " +
-                        "${setProfileResult.exceptionOrNull()?.message}",
-                )
             }
         } else {
             Log.w(TAG, "MULTI_PROFILE unsupported; using shared Default profile with third-party cookies disabled")
@@ -94,7 +104,7 @@ object WebSessionProfiles {
                 ProfileStore.getInstance().deleteProfile(profileName)
             }.onFailure {
                 Log.w(TAG, "Failed to delete WebView profile '$profileName': ${it.message}")
-            }.isSuccess
+            }.getOrDefault(false)
             if (deleted) return true
         }
         val cleanOrigin = originUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return false

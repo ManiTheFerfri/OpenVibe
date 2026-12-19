@@ -35,8 +35,9 @@ class CustomEndpointSsrfGuard(
         if (resolved.isEmpty()) {
             throw UnknownHostException("DNS returned no addresses for $host")
         }
+        val requirePrivateForPlainHttp = url.scheme == "http"
         for (addr in resolved) {
-            validateAddress(addr, allowLanOptIn)
+            validateAddress(addr, allowLanOptIn, requirePrivateForPlainHttp)
         }
         resolved
     }
@@ -51,7 +52,7 @@ class CustomEndpointSsrfGuard(
         }
         for (addr in resolved) {
             try {
-                validateAddress(addr, allowLanOptIn)
+                validateAddress(addr, allowLanOptIn, requirePrivateForPlainHttp = false)
             } catch (sec: SecurityException) {
                 throw UnknownHostException("SSRF blocked ${addr.hostAddress}: ${sec.message}")
             }
@@ -59,7 +60,11 @@ class CustomEndpointSsrfGuard(
         resolved
     }
 
-    private fun validateAddress(address: InetAddress, allowLanOptIn: Boolean) {
+    private fun validateAddress(
+        address: InetAddress,
+        allowLanOptIn: Boolean,
+        requirePrivateForPlainHttp: Boolean,
+    ) {
         if (address.isLoopbackAddress ||
             address.isAnyLocalAddress ||
             address.isLinkLocalAddress ||
@@ -88,8 +93,12 @@ class CustomEndpointSsrfGuard(
                 (b0 == 172 && b1 in 16..31) ||
                 (b0 == 192 && b1 == 168)
             val isCgnat = (b0 == 100 && b1 in 64..127)
-            if ((isRfc1918 || isCgnat) && !allowLanOptIn) {
+            val isLan = isRfc1918 || isCgnat
+            if (isLan && !allowLanOptIn) {
                 throw SecurityException("Blocked private LAN/CGNAT IPv4 address without pref_allow_lan_custom_byok")
+            }
+            if (requirePrivateForPlainHttp && !isLan) {
+                throw SecurityException("Plain HTTP is only permitted for private LAN/CGNAT addresses, not public host ${address.hostAddress}")
             }
             return
         }
@@ -102,8 +111,12 @@ class CustomEndpointSsrfGuard(
         if (isLinkLocalManual) {
             throw SecurityException("Blocked IPv6 link-local address: ${address.hostAddress}")
         }
-        if ((address.isSiteLocalAddress || isUla) && !allowLanOptIn) {
+        val isLanV6 = address.isSiteLocalAddress || isUla
+        if (isLanV6 && !allowLanOptIn) {
             throw SecurityException("Blocked IPv6 ULA/site-local address without pref_allow_lan_custom_byok")
+        }
+        if (requirePrivateForPlainHttp && !isLanV6) {
+            throw SecurityException("Plain HTTP is only permitted for private LAN/ULA addresses, not public IPv6 ${address.hostAddress}")
         }
     }
 

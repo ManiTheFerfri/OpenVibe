@@ -5,10 +5,9 @@
 
 const os = require('os');
 
-const FALLBACK_CODES = new Set([
+const NETLINK_PERM_CODES = new Set([
   'EACCES',
   'EPERM',
-  'ERR_SYSTEM_ERROR',
   'ENOTSUP',
   'EAFNOSUPPORT',
   'EOPNOTSUPP',
@@ -16,8 +15,13 @@ const FALLBACK_CODES = new Set([
 
 function isNetlinkPermissionError(err) {
   if (!err || typeof err !== 'object') return false;
-  if (typeof err.code === 'string' && FALLBACK_CODES.has(err.code)) return true;
-  if (err.info && typeof err.info.code === 'string' && FALLBACK_CODES.has(err.info.code)) return true;
+  if (typeof err.code === 'string') {
+    if (NETLINK_PERM_CODES.has(err.code)) return true;
+    if (err.code === 'ERR_SYSTEM_ERROR') {
+      return Boolean(err.info && typeof err.info.code === 'string' && NETLINK_PERM_CODES.has(err.info.code));
+    }
+  }
+  if (err.info && typeof err.info.code === 'string' && NETLINK_PERM_CODES.has(err.info.code)) return true;
   return false;
 }
 

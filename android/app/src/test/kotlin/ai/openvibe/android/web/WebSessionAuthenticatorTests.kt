@@ -216,4 +216,68 @@ class WebSessionAuthenticatorTests {
         job.join()
         assertTrue(cancelled)
     }
+
+    @Test
+    fun rejectsDeletionCookiesSigninCrossOriginRedirectsAndBlockedTestTargets() = runBlocking {
+        val baseUrl = server.url("").toString().trimEnd('/')
+
+        // Deletion cookie with non-empty value + Max-Age=0 / -1 rejected, onSetCookies NOT called
+        for (header in listOf("session=deleted; Max-Age=0", "session=deleted; Max-Age=-1")) {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .addHeader("Set-Cookie", header)
+                    .addHeader("Location", "/mobile.html"),
+            )
+            val saved = mutableListOf<String>()
+            val outcome = WebSessionAuthenticator.authenticateSessionWithCookies(
+                baseUrl = baseUrl,
+                password = "pw",
+                onSetCookies = { saved.addAll(it) },
+                allowInsecureHttp = true,
+            )
+            assertTrue("Expected NeedsCredentials for $header", outcome is WebAuthOutcome.NeedsCredentials)
+            assertTrue("Must not save rejected cookies", saved.isEmpty())
+        }
+
+        // /signin and cross-origin redirect rejected
+        for (loc in listOf("/signin", "https://evil.example.com/mobile.html", "//evil.example.com/mobile.html")) {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .addHeader("Set-Cookie", "session=valid; Path=/")
+                    .addHeader("Location", loc),
+            )
+            val saved = mutableListOf<String>()
+            val outcome = WebSessionAuthenticator.authenticateSessionWithCookies(
+                baseUrl = baseUrl,
+                password = "pw",
+                onSetCookies = { saved.addAll(it) },
+                allowInsecureHttp = true,
+            )
+            assertTrue("Expected NeedsCredentials for redirect $loc", outcome is WebAuthOutcome.NeedsCredentials)
+            assertTrue("Must not save cookies on rejected redirect $loc", saved.isEmpty())
+        }
+
+        // 401 must not invoke onSetCookies
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(401)
+                .addHeader("Set-Cookie", "session=bad; Path=/"),
+        )
+        val saved401 = mutableListOf<String>()
+        assertTrue(
+            WebSessionAuthenticator.authenticateSessionWithCookies(
+                baseUrl = baseUrl,
+                password = "pw",
+                onSetCookies = { saved401.addAll(it) },
+                allowInsecureHttp = true,
+            ) is WebAuthOutcome.NeedsCredentials,
+        )
+        assertTrue(saved401.isEmpty())
+
+        // testConnection blocks metadata and OpenVibe reserved loopback ports
+        assertFalse(WebSessionAuthenticator.testConnection("http://169.254.169.254", null, allowInsecureHttp = true).ok)
+        assertFalse(WebSessionAuthenticator.testConnection("http://127.0.0.1:4197", null, allowInsecureHttp = false).ok)
+    }
 }

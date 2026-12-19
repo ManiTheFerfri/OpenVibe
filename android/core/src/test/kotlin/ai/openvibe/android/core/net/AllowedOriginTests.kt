@@ -71,10 +71,33 @@ class AllowedOriginTests {
 
     @Test
     fun redactUrlStripsUserInfoQueryAndFragment() {
-        assertEquals(
-            "https://rig.example.com:8443/auth/session",
-            AllowedOrigin.redactUrlForError("https://user:secret@rig.example.com:8443/auth/session?token=xyz#frag"),
-        )
+        assertEquals("https://rig.example.com:8443/auth/session", AllowedOrigin.redactUrlForError("https://user:secret@rig.example.com:8443/auth/session?token=xyz#frag"))
         assertEquals("<invalid-url>", AllowedOrigin.redactUrlForError("not a url ::"))
+    }
+
+    @Test
+    fun rejectsUserInfoTrailingDotBypassesAndAltIpv4EncodingsAndCanonicalizesIpv6() {
+        // userInfo rejected in parse()
+        assertNull(AllowedOrigin.parse("https://good.com@evil.com/"))
+        assertNull(AllowedOrigin.parse("https://user:pass@example.com/"))
+
+        // Trailing dot normalization
+        assertTrue(AllowedOrigin.isLoopbackHost("localhost."))
+        assertTrue(AllowedOrigin.isBlockedMetadataOrUnspecifiedHost("metadata.google.internal."))
+        assertEquals("example.com", AllowedOrigin.normalizeHost("Example.COM."))
+
+        // Strict RFC 5952 IPv6 canonicalization
+        assertEquals("::1", AllowedOrigin.normalizeHost("0::1"))
+        assertEquals("::ffff:127.0.0.1", AllowedOrigin.normalizeHost("0:0:0:0:0:ffff:127.0.0.1"))
+        assertEquals("::ffff:127.0.0.1", AllowedOrigin.normalizeHost("0:0:0:0:0:ffff:7f00:1"))
+        assertTrue(AllowedOrigin.isLoopbackHost("0:0:0:0:0:ffff:7f00:1"))
+        assertFalse(AllowedOrigin.isLoopbackHost("::ffff:7f00:1:2"))
+        assertTrue(AllowedOrigin.isBlockedMetadataOrUnspecifiedHost("0:0:0:0:0:ffff:a9fe:a9fe"))
+
+        // Alternate IPv4 encodings rejected
+        for (alt in listOf("2130706433", "0x7f000001", "127.1", "0177.0.0.1", "0x7f.0.0.1")) {
+            assertNull("Expected alt IPv4 rejected: $alt", AllowedOrigin.normalizeHost(alt))
+            assertNull("Expected alt IPv4 URL rejected: http://$alt:8080", AllowedOrigin.parse("http://$alt:8080"))
+        }
     }
 }

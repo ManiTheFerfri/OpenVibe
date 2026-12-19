@@ -61,6 +61,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+private const val MAX_CLIPBOARD_LOG_BYTES = 128 * 1024
+
+private fun truncateUtf8Trailing(text: String, maxBytes: Int): String {
+    val bytes = text.toByteArray(Charsets.UTF_8)
+    if (bytes.size <= maxBytes) return text
+    var start = bytes.size - maxBytes
+    // Advance past any UTF-8 continuation bytes (10xxxxxx) so we never split a multi-byte character.
+    while (start < bytes.size && (bytes[start].toInt() and 0xC0) == 0x80) {
+        start++
+    }
+    return String(bytes, start, bytes.size - start, Charsets.UTF_8)
+}
+
 private sealed interface PasswordLoadState {
     data object Loading : PasswordLoadState
     data class Ready(val targetId: String, val password: String?) : PasswordLoadState
@@ -109,6 +122,7 @@ fun OpenVibeControlRoomShell(
     val activeWorkspace by coordinator.activeWorkspace.collectAsState()
     val recentWorkspaces by coordinator.recentWorkspaces.collectAsState()
     val remoteChambers by coordinator.remoteChambers.collectAsState()
+    val remoteChambersLoaded by coordinator.remoteChambersLoaded.collectAsState()
     val credentialCatalog by coordinator.credentialCatalogState.collectAsState()
     val apiKeyPresence by coordinator.apiKeyPresence.collectAsState()
     val pendingCredentialGrants by coordinator.pendingCredentialGrants.collectAsState()
@@ -130,11 +144,17 @@ fun OpenVibeControlRoomShell(
     var localNotice by remember { mutableStateOf<String?>(null) }
 
     val copyLogsToClipboard: () -> Unit = {
-        val text = coordinator.recentLogs(200).joinToString("\n")
+        val rawText = coordinator.recentLogs(200).joinToString("\n")
+        val text = truncateUtf8Trailing(rawText, MAX_CLIPBOARD_LOG_BYTES)
         val cm = context.getSystemService(ClipboardManager::class.java)
         if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("OpenVibe Daemon Logs", text))
-            localNotice = logsCopiedMsg
+            runCatching {
+                cm.setPrimaryClip(ClipData.newPlainText("OpenVibe Daemon Logs", text))
+            }.onSuccess {
+                localNotice = logsCopiedMsg
+            }.onFailure { err ->
+                localNotice = "Unable to copy logs (${err.javaClass.simpleName})."
+            }
         }
     }
 
@@ -387,7 +407,7 @@ fun OpenVibeControlRoomShell(
                             onCopyLogs = copyLogsToClipboard,
                             onNotice = { msg -> localNotice = msg },
                         )
-                    } else {
+                    } else if (remoteChambersLoaded) {
                         LaunchedEffect(activeRoute.targetId) {
                             navigate(ControlRoomRoute.Home)
                         }

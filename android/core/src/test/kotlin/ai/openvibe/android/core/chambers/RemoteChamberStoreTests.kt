@@ -238,12 +238,13 @@ class RemoteChamberStoreTests {
 
         // Upsert refuses to silently wipe the corrupt catalog
         val upsertAttempt = store.upsertChamber(
+            id = "remote-quarantine-new",
             name = "Should Fail",
             rawBaseUrl = "https://safe.example.com",
             password = "pw",
         )
         assertTrue(upsertAttempt.isFailure)
         assertEquals(corruptRaw, vault.getSecret(RemoteChamberStore.CATALOG_SLOT_ID))
-        assertNull(store.getPassword(upsertAttempt.exceptionOrNull()?.let { "remote-new" }.orEmpty()))
+        assertNull(store.getPassword("remote-quarantine-new"))
     }
 }

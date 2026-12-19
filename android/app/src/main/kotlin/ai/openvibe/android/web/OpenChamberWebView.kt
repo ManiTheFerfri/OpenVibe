@@ -75,6 +75,7 @@ class OpenChamberWebView(
     var onNotice: (String) -> Unit = {},
     var onProgressChanged: (Int) -> Unit = {},
     initialBackgroundColor: Int = DEFAULT_DARK_BG,
+    onConfigureProfile: ((WebView) -> WebProfileHandle)? = null,
 ) : WebView(context) {
 
     @Volatile
@@ -82,6 +83,10 @@ class OpenChamberWebView(
 
     @Volatile
     private var mainFrameFailed = false
+
+    private val lastUserGestureElapsedMs = AtomicLong(0L)
+
+    val webProfileHandle: WebProfileHandle? = onConfigureProfile?.invoke(this)
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pasteExecutor = Executors.newSingleThreadExecutor { r ->
@@ -415,18 +420,24 @@ class OpenChamberWebView(
                     mainHandler.post { if (!isDestroyed) onNotice("Export rate limit reached. Please wait a moment.") }
                     return
                 }
-                downloadExecutor.execute {
-                    val targetDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-                    val saved = decodeAndSaveBase64Download(
-                        base64Data = base64Data,
-                        requestedFileName = fileName,
-                        targetDir = targetDir,
-                    )
-                    mainHandler.post {
-                        if (isDestroyed) return@post
-                        saved.onSuccess { file -> onNotice("Saved download: ${file.name}") }
-                            .onFailure { err -> onNotice("Download failed: ${err.message ?: "invalid data"}") }
+                if (isDestroyed) return
+                runCatching {
+                    downloadExecutor.execute {
+                        if (isDestroyed) return@execute
+                        val targetDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                        val saved = decodeAndSaveBase64Download(
+                            base64Data = base64Data,
+                            requestedFileName = fileName,
+                            targetDir = targetDir,
+                        )
+                        mainHandler.post {
+                            if (isDestroyed) return@post
+                            saved.onSuccess { file -> onNotice("Saved download: ${file.name}") }
+                                .onFailure { err -> onNotice("Download failed: ${err.message ?: "invalid data"}") }
+                        }
                     }
+                }.onFailure { err ->
+                    Log.w(TAG, "Failed to schedule base64 download: ${err.message}")
                 }
             }
         }
@@ -464,7 +475,8 @@ class OpenChamberWebView(
                     if (!mimeType.isNullOrBlank()) setMimeType(mimeType)
                     setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                     setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, safeName)
-                    val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+                    val cookieMgr = webProfileHandle?.cookieManager ?: CookieManager.getInstance()
+                    val cookie = runCatching { cookieMgr.getCookie(url) }.getOrNull()
                     if (!cookie.isNullOrBlank()) addRequestHeader("Cookie", cookie)
                 }
                 dm.enqueue(request)
@@ -475,6 +487,11 @@ class OpenChamberWebView(
             false
         }
         if (!enqueued) {
+            if (!hasRecentUserGesture()) {
+                Log.w(TAG, "Blocked non-gesture download ACTION_VIEW fallback for $safeName")
+                onNotice("Tap the download link directly to open $safeName.")
+                return
+            }
             runCatching {
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(intent)
@@ -483,6 +500,20 @@ class OpenChamberWebView(
                 onNotice("Unable to start download for $safeName.")
             }
         }
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean {
+        if (ev?.actionMasked == android.view.MotionEvent.ACTION_DOWN ||
+            ev?.actionMasked == android.view.MotionEvent.ACTION_UP
+        ) {
+            lastUserGestureElapsedMs.set(SystemClock.elapsedRealtime())
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun hasRecentUserGesture(): Boolean {
+        val last = lastUserGestureElapsedMs.get()
+        return last != 0L && (SystemClock.elapsedRealtime() - last) <= USER_GESTURE_WINDOW_MS
     }
 
     private fun tryServeLocalStaticAsset(relPath: String): WebResourceResponse? {
@@ -561,12 +592,10 @@ class OpenChamberWebView(
             val now = SystemClock.uptimeMillis()
             val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SLASH, 0, 0)
             val up = KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SLASH, 0, 0)
-            val handled = dispatchKeyEvent(down) && dispatchKeyEvent(up)
-            if (!handled) {
-                evaluateJavascript(
-                    "(function(){var el=document.activeElement;if(el&&typeof el.value==='string'&&el.selectionStart!=null){var s=el.selectionStart,e=el.selectionEnd;el.value=el.value.slice(0,s)+'/'+el.value.slice(e);el.selectionStart=el.selectionEnd=s+1;el.dispatchEvent(new Event('input',{bubbles:true}));}else{document.execCommand&&document.execCommand('insertText',false,'/');}})()",
-                    null,
-                )
+            val downHandled = dispatchKeyEvent(down)
+            dispatchKeyEvent(up)
+            if (!downHandled) {
+                evaluateJavascript(ACCESSORY_SLASH_JS_FALLBACK, null)
             }
         }
     }
@@ -670,9 +699,12 @@ class OpenChamberWebView(
         private const val DOWNLOAD_COOLDOWN_MS = 1_000L
         private const val DOWNLOAD_WINDOW_MS = 60_000L
         private const val MAX_DOWNLOADS_PER_MINUTE = 10
+        private const val USER_GESTURE_WINDOW_MS = 5_000L
         private const val MAX_FILENAME_BASE_LEN = 80
         private const val MAX_FILENAME_EXT_LEN = 16
         private const val MAX_JS_ERRORS = 15
+        internal const val ACCESSORY_SLASH_JS_FALLBACK =
+            "(function(){var el=document.activeElement;if(el&&typeof el.value==='string'&&el.selectionStart!=null){var s=el.selectionStart,e=el.selectionEnd;var next=el.value.slice(0,s)+'/'+el.value.slice(e);var proto=el.tagName==='TEXTAREA'?window.HTMLTextAreaElement&&HTMLTextAreaElement.prototype:window.HTMLInputElement&&HTMLInputElement.prototype;var setter=proto&&Object.getOwnPropertyDescriptor(proto,'value');if(setter&&setter.set){setter.set.call(el,next);}else{el.value=next;}el.selectionStart=el.selectionEnd=s+1;el.dispatchEvent(new Event('input',{bubbles:true}));}else{document.execCommand&&document.execCommand('insertText',false,'/');}})()"
         private val SUPPORTED_PASTE_MIMES = arrayOf(
             "image/png",
             "image/jpeg",
@@ -780,6 +812,28 @@ class OpenChamberWebView(
             error("Too many colliding download files for $sanitizedFileName")
         }
 
+        internal fun reserveUniqueDownloadFile(targetDir: File, sanitizedFileName: String): File {
+            val canonicalDir = targetDir.canonicalPath
+            val prefix = if (canonicalDir.endsWith(File.separator)) canonicalDir else "$canonicalDir${File.separator}"
+            val dotIdx = sanitizedFileName.lastIndexOf('.')
+            val stem = if (dotIdx > 0) sanitizedFileName.substring(0, dotIdx) else sanitizedFileName
+            val ext = if (dotIdx > 0) sanitizedFileName.substring(dotIdx) else ""
+            var attempt = 0
+            while (attempt < 10_000) {
+                val name = if (attempt == 0) sanitizedFileName else "$stem ($attempt)$ext"
+                val candidate = File(targetDir, name)
+                val canonical = candidate.canonicalPath
+                require(canonical.startsWith(prefix)) { "Resolved download path escapes target directory" }
+                try {
+                    java.nio.file.Files.createFile(candidate.toPath())
+                    return candidate
+                } catch (_: java.nio.file.FileAlreadyExistsException) {
+                    attempt++
+                }
+            }
+            error("Too many colliding download files for $sanitizedFileName")
+        }
+
         internal fun decodeAndSaveBase64Download(
             base64Data: String,
             requestedFileName: String,
@@ -796,7 +850,7 @@ class OpenChamberWebView(
 
             if (!targetDir.exists()) targetDir.mkdirs()
             val safeName = sanitizeDownloadFileName(requestedFileName)
-            val destination = resolveUniqueDownloadFile(targetDir, safeName)
+            val destination = reserveUniqueDownloadFile(targetDir, safeName)
             val tempFile = File.createTempFile(".openvibe-dl-", ".tmp", targetDir)
             try {
                 FileOutputStream(tempFile).use { out ->
@@ -805,12 +859,13 @@ class OpenChamberWebView(
                     out.fd.sync()
                 }
                 if (!tempFile.renameTo(destination)) {
-                    tempFile.copyTo(destination, overwrite = false)
+                    tempFile.copyTo(destination, overwrite = true)
                     tempFile.delete()
                 }
                 destination
             } catch (err: Throwable) {
                 tempFile.delete()
+                destination.delete()
                 throw err
             }
         }

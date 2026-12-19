@@ -37,6 +37,9 @@ object EngineControlBridge {
     @Volatile
     var isAppInForeground: Boolean = true
 
+    @Volatile
+    var isTurnActiveProvider: (() -> Boolean)? = null
+
     private val _isForegroundServiceActive = MutableStateFlow(false)
     val isForegroundServiceActive: StateFlow<Boolean> = _isForegroundServiceActive.asStateFlow()
 
@@ -56,6 +59,7 @@ object EngineControlBridge {
         ignoredStaleIntentsCount = 0
         lastHandledAction = null
         postUpdateMigrationHandler = null
+        isTurnActiveProvider = null
         isAppInForeground = true
         _isForegroundServiceActive.value = false
     }

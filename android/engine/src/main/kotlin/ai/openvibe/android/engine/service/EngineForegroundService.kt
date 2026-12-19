@@ -18,6 +18,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -112,16 +113,11 @@ class EngineForegroundService : Service() {
         notification: Notification,
     ): Boolean = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceCompat.startForeground(
-                this,
-                TelemetryNotificationController.TELEMETRY_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-            )
+            startForegroundApi34(controller, notification)
         } else {
             startForeground(TelemetryNotificationController.TELEMETRY_NOTIFICATION_ID, notification)
+            true
         }
-        true
     } catch (err: ForegroundServiceStartNotAllowedException) {
         Log.w(TAG, "Foreground service start blocked by OS", err)
         controller.postFgsStartBlockedNotification()
@@ -132,15 +128,25 @@ class EngineForegroundService : Service() {
         controller.postFgsStartBlockedNotification()
         stopSelf()
         false
-    } catch (err: RuntimeException) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && err is InvalidForegroundServiceTypeException) {
-            Log.e(TAG, "Foreground service start rejected due to invalid type", err)
-            controller.postFgsStartBlockedNotification()
-            stopSelf()
-            false
-        } else {
-            throw err
-        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun startForegroundApi34(
+        controller: TelemetryNotificationController,
+        notification: Notification,
+    ): Boolean = try {
+        ServiceCompat.startForeground(
+            this,
+            TelemetryNotificationController.TELEMETRY_NOTIFICATION_ID,
+            notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+        )
+        true
+    } catch (err: InvalidForegroundServiceTypeException) {
+        Log.e(TAG, "Foreground service start rejected due to invalid type", err)
+        controller.postFgsStartBlockedNotification()
+        stopSelf()
+        false
     }
 
     private fun startLifecycleObservation(controller: TelemetryNotificationController) {
@@ -164,9 +170,15 @@ class EngineForegroundService : Service() {
                 delay(EngineLifecycleRepository.WAKELOCK_RENEW_INTERVAL_MS)
                 val repo = EngineControlBridge.lifecycleRepository ?: continue
                 val snap = repo.snapshot.value
-                if (snap.runtimeState.holdsWakeLock || snap.isFlushingPostTurnSafSync) {
+                val hasActiveCalls = EngineControlBridge.isTurnActiveProvider?.invoke() == true
+                if (snap.runtimeState.holdsWakeLock || snap.isFlushingPostTurnSafSync || hasActiveCalls) {
                     acquireOrRenewLocks()
-                } else if (repo.shouldAutoStopBackgroundIdleService(EngineControlBridge.isAppInForeground)) {
+                } else if (
+                    repo.shouldAutoStopBackgroundIdleService(
+                        isAppInForeground = EngineControlBridge.isAppInForeground,
+                        hasActiveInFlightCalls = false,
+                    )
+                ) {
                     releaseLocksQuietly()
                     repo.transitionState(EngineRuntimeState.SHUTTING_DOWN)
                     repo.transitionState(EngineRuntimeState.STOPPED)

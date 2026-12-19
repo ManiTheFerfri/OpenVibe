@@ -116,13 +116,34 @@ class ProotProcessScanner(
             if (startsWithPathPrefix(arg0, canonicalFilesPrefix) || startsWithPathPrefix(arg0, rawFilesPrefix)) {
                 return true
             }
-            for (i in 1 until cmdArgs.size - 1) {
-                if (cmdArgs[i] == "-r" || cmdArgs[i] == "--rootfs") {
-                    val rootArg = cmdArgs[i + 1]
-                    if (startsWithPathPrefix(rootArg, canonicalFilesPrefix) || startsWithPathPrefix(rootArg, rawFilesPrefix)) {
-                        return true
+            var i = 1
+            while (i < cmdArgs.size) {
+                val token = cmdArgs[i]
+                when {
+                    token == "-r" || token == "--rootfs" -> {
+                        val rootArg = cmdArgs.getOrNull(i + 1)
+                        if (rootArg != null &&
+                            (startsWithPathPrefix(rootArg, canonicalFilesPrefix) || startsWithPathPrefix(rootArg, rawFilesPrefix))
+                        ) {
+                            return true
+                        }
+                        i += 2
+                        continue
+                    }
+                    token.startsWith("--rootfs=") -> {
+                        val rootArg = token.removePrefix("--rootfs=")
+                        if (startsWithPathPrefix(rootArg, canonicalFilesPrefix) || startsWithPathPrefix(rootArg, rawFilesPrefix)) {
+                            return true
+                        }
+                    }
+                    token.startsWith("-r") && token.length > 2 -> {
+                        val rootArg = token.removePrefix("-r")
+                        if (startsWithPathPrefix(rootArg, canonicalFilesPrefix) || startsWithPathPrefix(rootArg, rawFilesPrefix)) {
+                            return true
+                        }
                     }
                 }
+                i++
             }
             return false
         }
@@ -131,24 +152,61 @@ class ProotProcessScanner(
             return true
         }
 
-        if (exeName == "node" || exeName == "sh" || exeName == "dash" || exeName == "bash") {
-            for (i in 1 until cmdArgs.size) {
+        if (exeName == "node") {
+            val scriptArg = extractNodeEntryScript(cmdArgs) ?: return false
+            return scriptArg == OPENCHAMBER_CLI_PATH || scriptArg == BRIDGE_SCRIPT_PATH
+        }
+
+        if (exeName == "sh" || exeName == "dash" || exeName == "bash") {
+            var i = 1
+            while (i < cmdArgs.size) {
                 val token = cmdArgs[i]
-                if (token == OPENCHAMBER_CLI_PATH || token == BRIDGE_SCRIPT_PATH) {
-                    return true
-                }
+                if (token == "--") break
                 if (token == "-c" && i + 1 < cmdArgs.size) {
                     val script = cmdArgs[i + 1]
-                    if (script.contains("exec $BRIDGE_SCRIPT_PATH") ||
-                        script.contains("exec /usr/local/bin/node $BRIDGE_SCRIPT_PATH") ||
-                        script.contains(OPENCHAMBER_CLI_PATH)
+                    if (SHELL_EXEC_LAUNCHER_REGEX.containsMatchIn(script)) {
+                        return true
+                    }
+                    if (script.contains("exec \"\$@\"") &&
+                        i + 5 < cmdArgs.size &&
+                        cmdArgs[i + 4].substringAfterLast('/') == "node" &&
+                        cmdArgs[i + 5] == OPENCHAMBER_CLI_PATH
                     ) {
                         return true
                     }
+                    return false
                 }
+                if (token == BRIDGE_SCRIPT_PATH || token == OPENCHAMBER_CLI_PATH) {
+                    return true
+                }
+                if (!token.startsWith("-")) return false
+                i++
             }
         }
         return false
+    }
+
+    private fun extractNodeEntryScript(cmdArgs: List<String>): String? {
+        var i = 1
+        while (i < cmdArgs.size) {
+            val token = cmdArgs[i]
+            if (token == "--") {
+                return cmdArgs.getOrNull(i + 1)
+            }
+            if (token == "-e" || token == "--eval" || token == "-p" || token == "--print" || token == "-c" || token == "--check") {
+                return null
+            }
+            if (token in NODE_OPTIONS_WITH_VALUE) {
+                i += 2
+                continue
+            }
+            if (token.startsWith("-")) {
+                i++
+                continue
+            }
+            return token
+        }
+        return null
     }
 
     private fun startsWithPathPrefix(path: String, prefix: String): Boolean {
@@ -194,24 +252,59 @@ class ProotProcessScanner(
         private const val BRIDGE_SCRIPT_PATH = "/opt/opencode/bin/openvibe-opencode-bridge.mjs"
         private const val MAX_SUMMARY_LENGTH = 180
 
-        private val SECRET_ENV_ARG_REGEX = Regex(
-            pattern = "^(OPENCHAMBER_UI_PASSWORD|OPENCODE_CONFIG_CONTENT|OPENCODE_PASSWORD|AUTHORIZATION|X[-_]OPENVIBE[-_]PROXY[-_]TOKEN)=.*$",
-            option = RegexOption.IGNORE_CASE,
-        )
-        private val INLINE_SECRET_KV_REGEX = Regex(
-            pattern = "(?i)(OPENCHAMBER_UI_PASSWORD|OPENCODE_CONFIG_CONTENT|OPENCODE_PASSWORD|x-openvibe-proxy-token|authorization)(\\s*[:=]\\s*)(\"[^\"]*\"|'[^']*'|(?i:bearer|basic)\\s+[^\\s,;]+|[^\\s,;]+)",
+        private val NODE_OPTIONS_WITH_VALUE = setOf(
+            "-r",
+            "--require",
+            "--loader",
+            "--experimental-loader",
+            "--import",
+            "--input-type",
+            "--conditions",
+            "-C",
+            "--env-file",
+            "--env-file-if-exists",
+            "--title",
+            "--max-old-space-size",
+            "--redirect-warnings",
+            "--diagnostic-dir",
         )
 
-        internal fun redactCmdlineSummary(cmdArgs: List<String>): String =
-            cmdArgs.joinToString(" ") { arg ->
+        private val SHELL_EXEC_LAUNCHER_REGEX = Regex(
+            pattern = "(?:^|[;&|]{1,2})\\s*(?:exec\\s+)?(?:(?:\\S*/)?node\\s+(?:--?[A-Za-z0-9._=-]+\\s+)*)?(?:${Regex.escape(BRIDGE_SCRIPT_PATH)}|${Regex.escape(OPENCHAMBER_CLI_PATH)})(?:\\s|$|;|&)",
+        )
+
+        private val SECRET_ENV_ARG_REGEX = Regex(
+            pattern = "^(OPENCHAMBER_UI_PASSWORD|OPENCODE_CONFIG_CONTENT|OPENCODE_PASSWORD|AUTHORIZATION|X[-_]OPENVIBE[-_]PROXY[-_]TOKEN)=.*$",
+            options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val INLINE_SECRET_KV_REGEX = Regex(
+            pattern = "(?i)(--password|OPENCHAMBER_UI_PASSWORD|OPENCODE_CONFIG_CONTENT|OPENCODE_PASSWORD|x-openvibe-proxy-token|authorization|api_key|apiKey|Cookie)(\\s*(?:\\\\?[\"'])?\\s*[:=]\\s*|\\s+)(\\\\\"(?:[^\\\\]|\\\\(?!\"))*\\\\\"|\"[^\"]*\"|'[^']*'|(?i:bearer|basic)\\s+[^\\s,;]+|[^\\s,;}\"']+)",
+        )
+
+        internal fun redactCmdlineSummary(cmdArgs: List<String>): String {
+            val redacted = mutableListOf<String>()
+            var redactNext = false
+            for (arg in cmdArgs) {
+                if (redactNext) {
+                    redacted += "[REDACTED]"
+                    redactNext = false
+                    continue
+                }
+                if (arg.equals("--password", ignoreCase = true)) {
+                    redacted += arg
+                    redactNext = true
+                    continue
+                }
                 val envMatch = SECRET_ENV_ARG_REGEX.matchEntire(arg)
-                if (envMatch != null) {
+                redacted += if (envMatch != null) {
                     "${envMatch.groupValues[1]}=[REDACTED]"
                 } else {
                     INLINE_SECRET_KV_REGEX.replace(arg) { m ->
                         "${m.groupValues[1]}${m.groupValues[2]}[REDACTED]"
                     }
                 }
-            }.take(MAX_SUMMARY_LENGTH)
+            }
+            return redacted.joinToString(" ").take(MAX_SUMMARY_LENGTH)
+        }
     }
 }

@@ -161,6 +161,7 @@ class StorageRetentionPruner(
                 val dir = File(filesDir, "$homeRoot/$subDirName")
                 if (!dir.isDirectory) continue
                 dir.listFiles()?.forEach { child ->
+                    if (java.nio.file.Files.isSymbolicLink(child.toPath())) return@forEach
                     if (child.lastModified() in 1 until cutoffMs) {
                         if (if (child.isDirectory) child.deleteRecursively() else child.delete()) {
                             count++

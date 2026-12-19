@@ -155,6 +155,8 @@ class OpenVibeEngineCoordinator(
     val serverState: StateFlow<OpenChamberServerState> get() = serverManager.state
     val preferences: Flow<OpenVibePreferences> get() = prefsRepo.preferences
     val remoteChambers: StateFlow<List<RemoteChamberProfile>> get() = remoteChamberStore.chambers
+    private val _remoteChambersLoaded = MutableStateFlow(false)
+    val remoteChambersLoaded: StateFlow<Boolean> = _remoteChambersLoaded.asStateFlow()
     val credentialCatalogState: StateFlow<CredentialCatalogSnapshot> get() = credentialCatalog.catalog
 
     private val _hasAllFilesAccess = MutableStateFlow(storageManager.hasAllFilesAccess())
@@ -210,6 +212,7 @@ class OpenVibeEngineCoordinator(
             storageManager.parseRecentWorkspaces(prefs.recentWorkspacePathsJson),
         )
         remoteChamberStore.load()
+        _remoteChambersLoaded.value = true
         refreshApiKeyPresence()
         checkPreviousProcessExitOnce()
     }
@@ -401,18 +404,18 @@ class OpenVibeEngineCoordinator(
         return result
     }
 
-    suspend fun deleteRemoteChamber(id: String) {
+    suspend fun deleteRemoteChamber(id: String) = coordinatorMutex.withLock {
         val originUrl = remoteChambers.value.firstOrNull { it.id == id }?.baseUrl
         webViewPool.evict(id)
         WebSessionProfiles.deleteRemoteProfile(id, originUrl)
         remoteChamberStore.deleteChamber(id)
-        if (prefsRepo.current().activeChamberTargetId == id) {
+        if (prefsRepo.current().activeChamberTargetId == id || activeChamberTargetId == id) {
             activeChamberTargetId = RemoteChamberStore.LOCAL_CHAMBER_ID
             prefsRepo.setActiveChamberTargetId(RemoteChamberStore.LOCAL_CHAMBER_ID)
         }
     }
 
-    suspend fun selectTarget(targetId: String) {
+    suspend fun selectTarget(targetId: String) = coordinatorMutex.withLock {
         activeChamberTargetId = targetId.ifBlank { RemoteChamberStore.LOCAL_CHAMBER_ID }
         prefsRepo.setActiveChamberTargetId(activeChamberTargetId)
         if (activeChamberTargetId != RemoteChamberStore.LOCAL_CHAMBER_ID) {
@@ -498,6 +501,7 @@ class OpenVibeEngineCoordinator(
             )
             val interceptorPort = interceptor.startListening(ports.interceptorPort, proxyToken)
             activeInterceptor = interceptor
+            EngineControlBridge.isTurnActiveProvider = { interceptor.hasActiveInFlightCalls() }
 
             val synth = GuestConfigSynthesizer { rulesText }
             synth.synthesizeOpenCodeV2Config(
@@ -556,13 +560,15 @@ class OpenVibeEngineCoordinator(
                     }
                 }
                 scope.launch {
-                    val activeId = turnUuid ?: engineRepo.snapshot.value.activeTurnUuid
+                    val activeId = turnUuid?.takeIf { it.isNotBlank() } ?: engineRepo.snapshot.value.activeTurnUuid
                     if (activeId != null) {
                         engineRepo.haltActiveTurn(
                             requestedTurnUuid = activeId,
                             onCancelProxyCalls = {
                                 interceptor?.cancelInFlightUpstreamCall(activeId)
-                                interceptor?.cancelAllInFlightUpstreamCalls()
+                                if (turnUuid.isNullOrBlank()) {
+                                    interceptor?.cancelAllInFlightUpstreamCalls()
+                                }
                             },
                         )
                     } else {
@@ -603,7 +609,8 @@ class OpenVibeEngineCoordinator(
     }
 
     private fun teardownProxiesLocked() {
-        activeInterceptor?.stopListening()
+        EngineControlBridge.isTurnActiveProvider = null
+        runCatching { activeInterceptor?.stopListening() }
         activeInterceptor = null
         runCatching { gitProxy.stop() }
         runCatching { sshAgent.stop() }
@@ -654,6 +661,9 @@ class OpenVibeEngineCoordinator(
         ) {
             return
         }
+        val cleanTitle = sanitizeNotificationText(title, MAX_DESKTOP_NOTIFY_TITLE_CHARS).ifEmpty { "OpenVibe Agent" }
+        val cleanBody = sanitizeNotificationText(body, MAX_DESKTOP_NOTIFY_BODY_CHARS)
+        if (cleanBody.isEmpty()) return
         val now = clock.elapsedRealtime()
         val prev = lastDesktopNotifyElapsedMs.get()
         if (prev > 0L && (now - prev) < DESKTOP_NOTIFY_MIN_INTERVAL_MS) {
@@ -662,9 +672,6 @@ class OpenVibeEngineCoordinator(
         if (!lastDesktopNotifyElapsedMs.compareAndSet(prev, now)) {
             return
         }
-        val cleanTitle = sanitizeNotificationText(title, MAX_DESKTOP_NOTIFY_TITLE_CHARS).ifEmpty { "OpenVibe Agent" }
-        val cleanBody = sanitizeNotificationText(body, MAX_DESKTOP_NOTIFY_BODY_CHARS)
-        if (cleanBody.isEmpty()) return
 
         // Reuse cached controller (channels created once lazily) and route to non-critical agent channel
         telemetryNotifications

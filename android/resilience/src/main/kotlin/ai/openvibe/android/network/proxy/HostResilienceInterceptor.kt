@@ -33,6 +33,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
+import java.util.Collections
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -40,6 +41,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 data class DuplicateToolHoldRequest(
     val turnUuid: String,
@@ -113,8 +115,35 @@ class HostResilienceInterceptor(
             .build()
     }
 
-    private val activeCallsByTurn = ConcurrentHashMap<String, Call>()
+    private val activeCallsByTurn = ConcurrentHashMap<String, MutableSet<Call>>()
+    private val _activeCallCount = MutableStateFlow(0)
+    val activeCallCount: StateFlow<Int> = _activeCallCount.asStateFlow()
+    private val activeCallCounter = AtomicInteger(0)
     private val pendingHoldDecisions = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+
+    fun hasActiveInFlightCalls(): Boolean = activeCallCounter.get() > 0
+
+    private fun registerActiveCall(turnUuid: String, call: Call) {
+        val set = activeCallsByTurn.computeIfAbsent(turnUuid) {
+            Collections.synchronizedSet(mutableSetOf())
+        }
+        synchronized(set) {
+            if (set.add(call)) {
+                _activeCallCount.value = activeCallCounter.incrementAndGet()
+            }
+        }
+    }
+
+    private fun unregisterActiveCall(turnUuid: String, call: Call) {
+        activeCallsByTurn.computeIfPresent(turnUuid) { _, set ->
+            synchronized(set) {
+                if (set.remove(call)) {
+                    _activeCallCount.value = activeCallCounter.decrementAndGet().coerceAtLeast(0)
+                }
+                if (set.isEmpty()) null else set
+            }
+        }
+    }
 
     private val _pendingDuplicateHolds = MutableStateFlow<List<DuplicateToolHoldRequest>>(emptyList())
     val pendingDuplicateHolds: StateFlow<List<DuplicateToolHoldRequest>> = _pendingDuplicateHolds.asStateFlow()
@@ -173,8 +202,17 @@ class HostResilienceInterceptor(
             _listeningPort.value = null
             runCatching { serverSocket?.close() }
             serverSocket = null
-            activeCallsByTurn.values.forEach { runCatching { it.cancel() } }
-            activeCallsByTurn.clear()
+            val callsToCancel = ArrayList<Call>()
+            activeCallsByTurn.forEach { (key, set) ->
+                activeCallsByTurn.remove(key)
+                synchronized(set) {
+                    callsToCancel.addAll(set)
+                    set.clear()
+                }
+            }
+            activeCallCounter.set(0)
+            _activeCallCount.value = 0
+            callsToCancel.forEach { runCatching { it.cancel() } }
             pendingHoldDecisions.values.forEach { it.complete(false) }
             pendingHoldDecisions.clear()
             _pendingDuplicateHolds.value = emptyList()
@@ -186,7 +224,19 @@ class HostResilienceInterceptor(
     }
 
     fun cancelInFlightUpstreamCall(turnUuid: String) {
-        activeCallsByTurn.remove(turnUuid)?.let { runCatching { it.cancel() } }
+        val removed = activeCallsByTurn.remove(turnUuid)
+        if (removed != null) {
+            val toCancel = synchronized(removed) {
+                val copy = removed.toList()
+                removed.clear()
+                copy
+            }
+            if (toCancel.isNotEmpty()) {
+                val remaining = activeCallCounter.addAndGet(-toCancel.size).coerceAtLeast(0)
+                _activeCallCount.value = remaining
+            }
+            toCancel.forEach { runCatching { it.cancel() } }
+        }
         val keys = pendingHoldDecisions.keys.filter { it.startsWith("$turnUuid:") }
         for (k in keys) {
             pendingHoldDecisions.remove(k)?.complete(false)
@@ -195,8 +245,16 @@ class HostResilienceInterceptor(
     }
 
     fun cancelAllInFlightUpstreamCalls(): Int {
-        val calls = activeCallsByTurn.values.toList()
-        activeCallsByTurn.clear()
+        val calls = ArrayList<Call>()
+        activeCallsByTurn.forEach { (key, set) ->
+            activeCallsByTurn.remove(key)
+            synchronized(set) {
+                calls.addAll(set)
+                set.clear()
+            }
+        }
+        activeCallCounter.set(0)
+        _activeCallCount.value = 0
         calls.forEach { runCatching { it.cancel() } }
         pendingHoldDecisions.values.forEach { it.complete(false) }
         pendingHoldDecisions.clear()
@@ -328,16 +386,18 @@ class HostResilienceInterceptor(
 
             // 4. Execute with AT MOST 1 transparent pre-header socket reconnect
             var response: okhttp3.Response? = null
+            var activeCall: Call? = null
             var lastIoErr: IOException? = null
             for (attempt in 0..MAX_PRE_HEADER_RECONNECTS) {
                 val call = okClient.newCall(upstreamRequest)
-                activeCallsByTurn[turnCtx.turnUuid] = call
+                registerActiveCall(turnCtx.turnUuid, call)
                 try {
                     val r = call.execute()
                     response = r
+                    activeCall = call
                     break
                 } catch (io: IOException) {
-                    activeCallsByTurn.remove(turnCtx.turnUuid, call)
+                    unregisterActiveCall(turnCtx.turnUuid, call)
                     lastIoErr = io
                     if (attempt < MAX_PRE_HEADER_RECONNECTS && !call.isCanceled()) {
                         Thread.sleep(reconnectDelayMs)
@@ -348,7 +408,6 @@ class HostResilienceInterceptor(
             }
 
             if (response == null) {
-                activeCallsByTurn.remove(turnCtx.turnUuid)
                 val ioFault = FaultClassifier.classifyIoFailure(lastIoErr ?: IOException("Upstream connect failed"))
                 _latestFaultEvent.value = ioFault
                 writeSimpleResponse(
@@ -412,7 +471,9 @@ class HostResilienceInterceptor(
                     )
                 }
             } finally {
-                activeCallsByTurn.remove(turnCtx.turnUuid)
+                if (activeCall != null) {
+                    unregisterActiveCall(turnCtx.turnUuid, activeCall)
+                }
             }
         }
     }

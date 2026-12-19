@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -105,6 +106,10 @@ class UpdaterCoordinator(
         _uiState.update { it.copy(errorMessage = null) }
     }
 
+    fun clearVerifiedManifest() {
+        _uiState.update { it.copy(verifiedManifest = null, downloadProgressPercent = 0, errorMessage = null) }
+    }
+
     fun checkForUpdates(channel: ReleaseChannel) {
         if (!busyGuard.compareAndSet(false, true)) return
         _uiState.update { it.copy(isChecking = true, errorMessage = null) }
@@ -176,12 +181,15 @@ class UpdaterCoordinator(
         }
     }
 
-    fun requestInstallPermission(activityContext: Context) {
-        scope.launch {
+    fun requestInstallPermission() {
+        val appContext = context.applicationContext
+        scope.launch(Dispatchers.IO) {
             try {
                 permissionCoordinator.beginPermissionWait()
                 val intent = permissionCoordinator.buildManageUnknownSourcesIntent(newTask = true)
-                activityContext.startActivity(intent)
+                withContext(Dispatchers.Main.immediate) {
+                    appContext.startActivity(intent)
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
