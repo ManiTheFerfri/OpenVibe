@@ -413,4 +413,32 @@ class M06ResilienceInterceptorTests {
         val ssrf = CustomEndpointSsrfGuard { listOf(nat64Loopback) }
         assertTrue(ssrf.validateUrlAndResolvedIps("https://nat64.test/v1".toHttpUrl(), allowLanOptIn = true).isFailure)
     }
+
+    @Test
+    fun zenDefaultBaseUrlsIncludeApiVersionAndDeduplicateLeadingVersionPrefix() {
+        assertEquals("https://opencode.ai/inference/openai/v1", HostResilienceInterceptor.DEFAULT_ZEN_OPENAI_BASE_URL)
+        assertEquals("https://opencode.ai/inference/anthropic/v1", HostResilienceInterceptor.DEFAULT_ZEN_ANTHROPIC_BASE_URL)
+        assertEquals("https://opencode.ai/inference/google/v1beta", HostResilienceInterceptor.DEFAULT_ZEN_GOOGLE_BASE_URL)
+        assertEquals(
+            "chat/completions",
+            HostResilienceInterceptor.normalizeUpstreamRemainder(
+                HostResilienceInterceptor.DEFAULT_ZEN_OPENAI_BASE_URL,
+                "/v1/chat/completions",
+            ),
+        )
+        assertEquals(
+            "chat/completions",
+            HostResilienceInterceptor.normalizeUpstreamRemainder(
+                HostResilienceInterceptor.DEFAULT_ZEN_OPENAI_BASE_URL,
+                "/chat/completions",
+            ),
+        )
+        assertEquals(
+            "models/gemini-2.5-flash:streamGenerateContent",
+            HostResilienceInterceptor.normalizeUpstreamRemainder(
+                HostResilienceInterceptor.DEFAULT_ZEN_GOOGLE_BASE_URL,
+                "/v1beta/models/gemini-2.5-flash:streamGenerateContent",
+            ),
+        )
+    }
 }

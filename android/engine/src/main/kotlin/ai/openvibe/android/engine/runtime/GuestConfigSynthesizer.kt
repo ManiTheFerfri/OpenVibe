@@ -37,6 +37,7 @@ class GuestConfigSynthesizer(
         projectWorkspaceDir: File? = null,
         includeWorkspaceAgentsMd: Boolean = false,
         customModelDisplayName: String? = null,
+        enableOtherProviders: Boolean = false,
     ): SynthesizedGuestConfig {
         require(interceptorPort in 1..65535) { "Invalid interceptorPort: $interceptorPort" }
         require(proxyToken.isNotBlank()) { "proxyToken must not be blank" }
@@ -80,6 +81,18 @@ class GuestConfigSynthesizer(
             put("mcp", buildJsonObject {})
             put("instructions", buildJsonArray { instructionsList.forEach { add(JsonPrimitive(it)) } })
             put("model", JsonPrimitive(resolvedModel))
+            val activeProviderId = providerIdFor(activeProfile)
+            if (!enableOtherProviders) {
+                val allowedProviders = linkedSetOf("opencode").apply {
+                    if (activeProviderId != null) add(activeProviderId)
+                }
+                put(
+                    "enabled_providers",
+                    buildJsonArray {
+                        allowedProviders.forEach { add(JsonPrimitive(it)) }
+                    },
+                )
+            }
             put(
                 "providers",
                 buildJsonObject {
@@ -92,54 +105,64 @@ class GuestConfigSynthesizer(
                             proxyToken = proxyToken,
                         ),
                     )
-                    put(
-                        "zen-anthropic",
-                        providerConfig(
-                            baseUrl = "http://127.0.0.1:$interceptorPort/v1/proxy/zen-anthropic",
-                            apiKey = zenApiKey,
-                            proxyToken = proxyToken,
-                        ),
-                    )
-                    put(
-                        "zen-google",
-                        providerConfig(
-                            baseUrl = "http://127.0.0.1:$interceptorPort/v1/proxy/zen-google",
-                            apiKey = zenApiKey,
-                            proxyToken = proxyToken,
-                        ),
-                    )
-                    put(
-                        "anthropic",
-                        providerConfig(
-                            baseUrl = "http://127.0.0.1:$interceptorPort/v1/proxy/anthropic",
-                            apiKey = VAULT_MANAGED_KEY,
-                            proxyToken = proxyToken,
-                        ),
-                    )
-                    put(
-                        "openai",
-                        providerConfig(
-                            baseUrl = "http://127.0.0.1:$interceptorPort/v1/proxy/openai",
-                            apiKey = VAULT_MANAGED_KEY,
-                            proxyToken = proxyToken,
-                        ),
-                    )
-                    put(
-                        "google",
-                        providerConfig(
-                            baseUrl = "http://127.0.0.1:$interceptorPort/v1/proxy/gemini",
-                            apiKey = VAULT_MANAGED_KEY,
-                            proxyToken = proxyToken,
-                        ),
-                    )
-                    put(
-                        "openrouter",
-                        providerConfig(
-                            baseUrl = "http://127.0.0.1:$interceptorPort/v1/proxy/openrouter",
-                            apiKey = VAULT_MANAGED_KEY,
-                            proxyToken = proxyToken,
-                        ),
-                    )
+                    if (enableOtherProviders) {
+                        put(
+                            "zen-anthropic",
+                            providerConfig(
+                                baseUrl = "http://127.0.0.1:$interceptorPort/v1/proxy/zen-anthropic",
+                                apiKey = zenApiKey,
+                                proxyToken = proxyToken,
+                            ),
+                        )
+                        put(
+                            "zen-google",
+                            providerConfig(
+                                baseUrl = "http://127.0.0.1:$interceptorPort/v1/proxy/zen-google",
+                                apiKey = zenApiKey,
+                                proxyToken = proxyToken,
+                            ),
+                        )
+                    }
+                    if (enableOtherProviders || activeProfile == ApiProfile.ANTHROPIC_BYOK) {
+                        put(
+                            "anthropic",
+                            providerConfig(
+                                baseUrl = "http://127.0.0.1:$interceptorPort/v1/proxy/anthropic",
+                                apiKey = VAULT_MANAGED_KEY,
+                                proxyToken = proxyToken,
+                            ),
+                        )
+                    }
+                    if (enableOtherProviders || activeProfile == ApiProfile.OPENAI_BYOK) {
+                        put(
+                            "openai",
+                            providerConfig(
+                                baseUrl = "http://127.0.0.1:$interceptorPort/v1/proxy/openai",
+                                apiKey = VAULT_MANAGED_KEY,
+                                proxyToken = proxyToken,
+                            ),
+                        )
+                    }
+                    if (enableOtherProviders || activeProfile == ApiProfile.GEMINI_BYOK) {
+                        put(
+                            "google",
+                            providerConfig(
+                                baseUrl = "http://127.0.0.1:$interceptorPort/v1/proxy/gemini",
+                                apiKey = VAULT_MANAGED_KEY,
+                                proxyToken = proxyToken,
+                            ),
+                        )
+                    }
+                    if (enableOtherProviders || activeProfile == ApiProfile.OPENROUTER_BYOK) {
+                        put(
+                            "openrouter",
+                            providerConfig(
+                                baseUrl = "http://127.0.0.1:$interceptorPort/v1/proxy/openrouter",
+                                apiKey = VAULT_MANAGED_KEY,
+                                proxyToken = proxyToken,
+                            ),
+                        )
+                    }
                     if (activeProfile == ApiProfile.CUSTOM_OPENAI_BYOK) {
                         val customModelKey = resolvedModel.substringAfter('/', missingDelimiterValue = resolvedModel)
                             .ifBlank { "custom-model" }
@@ -226,6 +249,15 @@ class GuestConfigSynthesizer(
 
         private val compactJson = Json {
             prettyPrint = false
+        }
+
+        fun providerIdFor(profile: ApiProfile): String? = when (profile) {
+            ApiProfile.ZEN_FREE_TIER, ApiProfile.ZEN_PRO_BYOK -> "opencode"
+            ApiProfile.ANTHROPIC_BYOK -> "anthropic"
+            ApiProfile.OPENAI_BYOK -> "openai"
+            ApiProfile.GEMINI_BYOK -> "google"
+            ApiProfile.OPENROUTER_BYOK -> "openrouter"
+            ApiProfile.CUSTOM_OPENAI_BYOK -> "custom"
         }
 
         fun defaultModelFor(profile: ApiProfile): String = when (profile) {

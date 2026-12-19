@@ -44,6 +44,7 @@ import ai.openvibe.android.network.proxy.PreFlushToolWalRecorder
 import ai.openvibe.android.network.proxy.ProxyTurnContext
 import ai.openvibe.android.recovery.CrashCauseCategory
 import ai.openvibe.android.recovery.LmkdForensicsCollector
+import ai.openvibe.android.web.OpenChamberModelVisibilitySync
 import ai.openvibe.android.web.OpenChamberWebViewPool
 import ai.openvibe.android.web.WebSessionProfiles
 import ai.openvibe.android.workspace.direct.DirectPhoneStorageManager
@@ -357,6 +358,30 @@ class OpenVibeEngineCoordinator(
         }
     }
 
+    suspend fun setEnableOtherProviders(enabled: Boolean) = coordinatorMutex.withLock {
+        prefsRepo.setEnableOtherProviders(enabled)
+        if (serverState.value is OpenChamberServerState.Running) {
+            startLocalEngineLocked(forceRestart = true)
+        }
+    }
+
+    suspend fun setShowPaidZenModels(showPaid: Boolean): Result<Int> = coordinatorMutex.withLock {
+        prefsRepo.setShowPaidZenModels(showPaid)
+        prefsRepo.setFreeZenModelsSeeded(false)
+        val running = serverState.value as? OpenChamberServerState.Running
+            ?: return@withLock Result.success(0)
+        val res = OpenChamberModelVisibilitySync.applyZenModelVisibility(
+            baseUrl = running.baseUrl,
+            uiPassword = running.uiPassword,
+            guestWorkDir = running.workspaceGuestDir,
+            showPaidModels = showPaid,
+        )
+        if (res.isSuccess && !showPaid) {
+            prefsRepo.setFreeZenModelsSeeded(true)
+        }
+        res
+    }
+
     suspend fun saveGitPat(host: String, username: String, pat: String): Result<Unit> = runCatching {
         val cleanHost = host.trim().lowercase().ifEmpty { "github.com" }
         val cleanUser = username.trim().ifEmpty { "x-access-token" }
@@ -514,6 +539,7 @@ class OpenVibeEngineCoordinator(
                 guestConfigDir = File(appFilesRoot, "runtime/guest_config"),
                 projectWorkspaceDir = workspaceHostFile,
                 includeWorkspaceAgentsMd = false,
+                enableOtherProviders = prefs.enableOtherProviders,
             )
         } catch (ce: CancellationException) {
             teardownProxiesLocked()
@@ -544,6 +570,22 @@ class OpenVibeEngineCoordinator(
         }
         if (startResult.isFailure) {
             teardownProxiesLocked()
+        } else {
+            val running = startResult.getOrNull()
+            if (running != null && !prefs.showPaidZenModels && !prefs.freeZenModelsSeeded) {
+                val seedRes = OpenChamberModelVisibilitySync.applyZenModelVisibility(
+                    baseUrl = running.baseUrl,
+                    uiPassword = running.uiPassword,
+                    guestWorkDir = running.workspaceGuestDir,
+                    showPaidModels = false,
+                )
+                seedRes.onSuccess { hiddenCount ->
+                    prefsRepo.setFreeZenModelsSeeded(true)
+                    Log.i(TAG, "Seeded OpenChamber free-only Zen filter (hidden $hiddenCount paid models)")
+                }.onFailure { err ->
+                    Log.w(TAG, "Deferred OpenChamber free-only Zen filter seed: ${err.message}")
+                }
+            }
         }
         return startResult
     }

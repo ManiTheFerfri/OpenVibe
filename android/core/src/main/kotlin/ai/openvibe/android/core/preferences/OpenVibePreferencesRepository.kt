@@ -69,6 +69,9 @@ data class OpenVibePreferences(
     val activeWorkspaceHostPath: String = OpenVibePreferencesRepository.DEFAULT_PHONE_WORKSPACE_PATH,
     val recentWorkspacePathsJson: String = "[]",
     val activeChamberTargetId: String = "local",
+    val enableOtherProviders: Boolean = false,
+    val showPaidZenModels: Boolean = false,
+    val freeZenModelsSeeded: Boolean = false,
 )
 
 /**
@@ -118,6 +121,9 @@ class OpenVibePreferencesRepository(
             activeWorkspaceHostPath = prefs[KEY_ACTIVE_WORKSPACE_HOST_PATH] ?: DEFAULT_PHONE_WORKSPACE_PATH,
             recentWorkspacePathsJson = prefs[KEY_RECENT_WORKSPACE_PATHS_JSON] ?: "[]",
             activeChamberTargetId = prefs[KEY_ACTIVE_CHAMBER_TARGET_ID] ?: "local",
+            enableOtherProviders = prefs[KEY_ENABLE_OTHER_PROVIDERS] ?: false,
+            showPaidZenModels = prefs[KEY_SHOW_PAID_ZEN_MODELS] ?: false,
+            freeZenModelsSeeded = prefs[KEY_FREE_ZEN_MODELS_SEEDED] ?: false,
         )
     }
 
@@ -195,6 +201,18 @@ class OpenVibePreferencesRepository(
         dataStore.edit { it[KEY_ACTIVE_CHAMBER_TARGET_ID] = clean }
     }
 
+    suspend fun setEnableOtherProviders(enabled: Boolean) {
+        dataStore.edit { it[KEY_ENABLE_OTHER_PROVIDERS] = enabled }
+    }
+
+    suspend fun setShowPaidZenModels(showPaid: Boolean) {
+        dataStore.edit { it[KEY_SHOW_PAID_ZEN_MODELS] = showPaid }
+    }
+
+    suspend fun setFreeZenModelsSeeded(seeded: Boolean) {
+        dataStore.edit { it[KEY_FREE_ZEN_MODELS_SEEDED] = seeded }
+    }
+
     suspend fun setLastProcessedExitInfoTimestampMs(timestampMs: Long) {
         dataStore.edit { it[KEY_LAST_PROCESSED_EXIT_INFO_TS_MS] = timestampMs }
     }
@@ -243,6 +261,9 @@ class OpenVibePreferencesRepository(
         private val KEY_ACTIVE_WORKSPACE_HOST_PATH = stringPreferencesKey("pref_active_workspace_host_path")
         private val KEY_RECENT_WORKSPACE_PATHS_JSON = stringPreferencesKey("pref_recent_workspace_paths_json")
         private val KEY_ACTIVE_CHAMBER_TARGET_ID = stringPreferencesKey("pref_active_chamber_target_id")
+        private val KEY_ENABLE_OTHER_PROVIDERS = booleanPreferencesKey("pref_enable_other_providers")
+        private val KEY_SHOW_PAID_ZEN_MODELS = booleanPreferencesKey("pref_show_paid_zen_models")
+        private val KEY_FREE_ZEN_MODELS_SEEDED = booleanPreferencesKey("pref_free_zen_models_seeded")
 
         override val liveValue: OpenVibePreferencesRepository by lazy {
             OpenVibePreferencesRepository(dependency(AppContext).applicationContext)

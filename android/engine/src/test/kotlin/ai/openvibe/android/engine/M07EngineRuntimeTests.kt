@@ -72,6 +72,11 @@ class M07EngineRuntimeTests {
             opencodeProv["settings"]!!.jsonObject["baseURL"]!!.jsonPrimitive.content,
         )
         assertEquals("tok-abc", opencodeProv["headers"]!!.jsonObject["x-openvibe-proxy-token"]!!.jsonPrimitive.content)
+        assertEquals(
+            listOf("opencode"),
+            zenRoot["enabled_providers"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertEquals(setOf("opencode"), zenRoot["providers"]!!.jsonObject.keys)
 
         // 2. CUSTOM_OPENAI_BYOK on > 8 GiB RAM with opt-in LSP -> lsp={}, package=@ai-sdk/openai-compatible
         val customCfg = synthesizer.synthesizeOpenCodeV2Config(
@@ -85,6 +90,11 @@ class M07EngineRuntimeTests {
         )
         val customRoot = Json.parseToJsonElement(customCfg.opencodeJson).jsonObject
         assertTrue(customRoot["lsp"] is kotlinx.serialization.json.JsonObject)
+        assertEquals(
+            listOf("opencode", "custom"),
+            customRoot["enabled_providers"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertEquals(setOf("opencode", "custom"), customRoot["providers"]!!.jsonObject.keys)
         val customProv = customRoot["providers"]!!.jsonObject["custom"]!!.jsonObject
         assertEquals("@ai-sdk/openai-compatible", customProv["package"]!!.jsonPrimitive.content)
         assertEquals(
@@ -92,6 +102,23 @@ class M07EngineRuntimeTests {
             customProv["settings"]!!.jsonObject["apiKey"]!!.jsonPrimitive.content,
         )
         assertTrue(customProv["models"]!!.jsonObject.containsKey("qwen-coder-32b"))
+
+        // 3. Opt-in enableOtherProviders = true -> omits enabled_providers and exposes all providers
+        val allCfg = synthesizer.synthesizeOpenCodeV2Config(
+            interceptorPort = 4097,
+            proxyToken = "tok-all",
+            activeProfile = ApiProfile.ZEN_FREE_TIER,
+            activeModelId = "",
+            enableExperimentalLsp = false,
+            guestConfigDir = configDir,
+            enableOtherProviders = true,
+        )
+        val allRoot = Json.parseToJsonElement(allCfg.opencodeJson).jsonObject
+        assertFalse(allRoot.containsKey("enabled_providers"))
+        assertEquals(
+            setOf("opencode", "zen-anthropic", "zen-google", "anthropic", "openai", "google", "openrouter"),
+            allRoot["providers"]!!.jsonObject.keys,
+        )
     }
 
     @Test

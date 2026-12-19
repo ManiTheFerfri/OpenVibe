@@ -697,10 +697,18 @@ class HostResilienceInterceptor(
         prefs: ai.openvibe.android.core.preferences.OpenVibePreferences,
     ): Result<TargetSetup> = runBlocking {
         runCatching {
-            val baseUrlStr = when (route.slug) {
-                "zen-openai" -> routeBaseOverrides["zen-openai"] ?: "https://opencode.ai/inference/openai"
-                "zen-anthropic" -> routeBaseOverrides["zen-anthropic"] ?: "https://opencode.ai/inference/anthropic"
-                "zen-google" -> routeBaseOverrides["zen-google"] ?: "https://opencode.ai/inference/google"
+            val rawRemainder = route.remainder.trimStart('/')
+            val isZenMessagesFallback = route.slug == "zen-openai" &&
+                routeBaseOverrides["zen-openai"] == null &&
+                (rawRemainder == "messages" ||
+                    rawRemainder.startsWith("messages?") ||
+                    rawRemainder == "v1/messages" ||
+                    rawRemainder.startsWith("v1/messages?"))
+            val effectiveSlug = if (isZenMessagesFallback) "zen-anthropic" else route.slug
+            val baseUrlStr = when (effectiveSlug) {
+                "zen-openai" -> routeBaseOverrides["zen-openai"] ?: DEFAULT_ZEN_OPENAI_BASE_URL
+                "zen-anthropic" -> routeBaseOverrides["zen-anthropic"] ?: DEFAULT_ZEN_ANTHROPIC_BASE_URL
+                "zen-google" -> routeBaseOverrides["zen-google"] ?: DEFAULT_ZEN_GOOGLE_BASE_URL
                 "anthropic" -> routeBaseOverrides["anthropic"] ?: "https://api.anthropic.com/v1"
                 "openai" -> routeBaseOverrides["openai"] ?: "https://api.openai.com/v1"
                 "gemini" -> routeBaseOverrides["gemini"] ?: "https://generativelanguage.googleapis.com/v1beta"
@@ -711,7 +719,7 @@ class HostResilienceInterceptor(
                 else -> throw IllegalArgumentException("Unsupported route ${route.slug}")
             }.trimEnd('/')
 
-            val remainder = route.remainder.trimStart('/')
+            val remainder = normalizeUpstreamRemainder(baseUrlStr, rawRemainder)
             val targetUrl = when {
                 remainder.isEmpty() -> baseUrlStr
                 remainder.startsWith("?") -> "$baseUrlStr$remainder"
@@ -734,7 +742,7 @@ class HostResilienceInterceptor(
                 headers[k] = v
             }
 
-            when (route.slug) {
+            when (effectiveSlug) {
                 "zen-openai", "zen-anthropic", "zen-google" -> {
                     val useFree = prefs.apiProfile == ApiProfile.ZEN_FREE_TIER
                     val authKey = if (useFree) {
@@ -743,7 +751,7 @@ class HostResilienceInterceptor(
                         credentialsVault.getSecret(EncryptedCredentialsVault.SLOT_ZEN_PRO_KEY)
                             ?: "public"
                     }
-                    when (route.slug) {
+                    when (effectiveSlug) {
                         "zen-openai" -> headers["Authorization"] = "Bearer $authKey"
                         "zen-anthropic" -> headers["x-api-key"] = authKey
                         "zen-google" -> headers["x-goog-api-key"] = authKey
@@ -1025,9 +1033,25 @@ class HostResilienceInterceptor(
         const val MAX_REQUEST_BODY_BYTES = 33_554_432L
         const val MAX_UPSTREAM_TURN_BUFFER_FRAMES = 25_000
 
+        const val DEFAULT_ZEN_OPENAI_BASE_URL = "https://opencode.ai/inference/openai/v1"
+        const val DEFAULT_ZEN_ANTHROPIC_BASE_URL = "https://opencode.ai/inference/anthropic/v1"
+        const val DEFAULT_ZEN_GOOGLE_BASE_URL = "https://opencode.ai/inference/google/v1beta"
+
         val SUPPORTED_ROUTE_SLUGS = setOf(
             "zen-openai", "zen-anthropic", "zen-google",
             "anthropic", "openai", "gemini", "openrouter", "custom",
         )
+
+        fun normalizeUpstreamRemainder(baseUrl: String, rawRemainder: String): String {
+            val cleanBase = baseUrl.trimEnd('/')
+            val cleanRem = rawRemainder.trimStart('/')
+            return when {
+                cleanBase.endsWith("/v1beta") && (cleanRem == "v1beta" || cleanRem.startsWith("v1beta/")) ->
+                    cleanRem.removePrefix("v1beta").trimStart('/')
+                cleanBase.endsWith("/v1") && (cleanRem == "v1" || cleanRem.startsWith("v1/")) ->
+                    cleanRem.removePrefix("v1").trimStart('/')
+                else -> cleanRem
+            }
+        }
     }
 }

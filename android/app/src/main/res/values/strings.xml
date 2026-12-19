@@ -284,6 +284,10 @@
     <string name="openvibe_settings_redact_subtitle">Hide detailed agent action lines on locked device screens</string>
     <string name="openvibe_settings_lsp_title">Enable experimental LSP (&gt; 8 GB RAM)</string>
     <string name="openvibe_settings_lsp_subtitle">Allows OpenCode language servers on high-memory devices</string>
+    <string name="openvibe_settings_enable_other_providers_title">Enable other AI providers</string>
+    <string name="openvibe_settings_enable_other_providers_subtitle">Disabled by default so only OpenCode Zen is active. Turn on to allow Anthropic, OpenAI, Google, OpenRouter, and other OpenCode providers.</string>
+    <string name="openvibe_settings_show_paid_zen_title">Show paid OpenCode Zen models</string>
+    <string name="openvibe_settings_show_paid_zen_subtitle">Only free Zen models are shown by default. Turn on to show all models, or toggle individual models in OpenChamber Settings.</string>
     <string name="openvibe_settings_updates_title">Updates &amp; Maintenance</string>
     <string name="openvibe_settings_version_kernel">OpenVibe v%1$s (%2$d) • Kernel %3$s</string>
     <string name="openvibe_settings_check_updates_btn">Check Updates</string>

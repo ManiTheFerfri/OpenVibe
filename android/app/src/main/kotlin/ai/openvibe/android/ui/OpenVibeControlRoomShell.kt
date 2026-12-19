@@ -438,6 +438,16 @@ fun OpenVibeControlRoomShell(
                         onSetExperimentalLsp = { v ->
                             scope.launch { coordinator.prefsRepo.setExperimentalLspHighRam(v) }
                         },
+                        onSetEnableOtherProviders = { v ->
+                            scope.launch { coordinator.setEnableOtherProviders(v) }
+                        },
+                        onSetShowPaidZenModels = { v ->
+                            scope.launch {
+                                coordinator.setShowPaidZenModels(v).onFailure { err ->
+                                    localNotice = err.message?.ifBlank { null }
+                                }
+                            }
+                        },
                         onUpdateProviderAndModel = { profile, modelId, customUrl, allowLan ->
                             coordinator.updateProviderAndModel(profile, modelId, customUrl, allowLan)
                         },

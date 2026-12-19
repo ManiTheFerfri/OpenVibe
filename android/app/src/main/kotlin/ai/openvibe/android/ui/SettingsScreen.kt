@@ -109,6 +109,8 @@ fun SettingsScreen(
     onSetSeccompCompat: (Boolean) -> Unit,
     onSetLockscreenRedacted: (Boolean) -> Unit,
     onSetExperimentalLsp: (Boolean) -> Unit,
+    onSetEnableOtherProviders: (Boolean) -> Unit = {},
+    onSetShowPaidZenModels: (Boolean) -> Unit = {},
     onUpdateProviderAndModel: suspend (ApiProfile, String, String?, Boolean) -> Unit,
     onSaveProviderSecret: suspend (ApiProfile, String) -> Unit,
     onSaveGitPat: suspend (String, String, String) -> Result<Unit>,
@@ -543,6 +545,19 @@ fun SettingsScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+
+                SettingsSwitchRow(
+                    title = stringResource(R.string.openvibe_settings_enable_other_providers_title),
+                    subtitle = stringResource(R.string.openvibe_settings_enable_other_providers_subtitle),
+                    checked = prefs.enableOtherProviders,
+                    onCheckedChange = onSetEnableOtherProviders,
+                )
+                SettingsSwitchRow(
+                    title = stringResource(R.string.openvibe_settings_show_paid_zen_title),
+                    subtitle = stringResource(R.string.openvibe_settings_show_paid_zen_subtitle),
+                    checked = prefs.showPaidZenModels,
+                    onCheckedChange = onSetShowPaidZenModels,
+                )
             }
 
             // Section 3: Git Personal Access Token (PAT)

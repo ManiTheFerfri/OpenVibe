@@ -187,6 +187,10 @@
     <string name="openvibe_settings_redact_subtitle">پنهان کردن خط‌های دقیق فعالیت عامل در اعلان‌های صفحه قفل</string>
     <string name="openvibe_settings_lsp_title">فعال‌سازی LSP آزمایشی (بیش از ۸ گیگابایت رم)</string>
     <string name="openvibe_settings_lsp_subtitle">اجازه اجرای سرورهای زبان OpenCode روی دستگاه‌های با حافظه بالا</string>
+    <string name="openvibe_settings_enable_other_providers_title">فعال‌سازی سایر ارائه‌دهندگان هوش مصنوعی</string>
+    <string name="openvibe_settings_enable_other_providers_subtitle">به‌صورت پیش‌فرض غیرفعال است تا فقط OpenCode Zen فعال باشد. برای اجازه دادن به Anthropic، OpenAI، Google، OpenRouter و سایر ارائه‌دهندگان OpenCode روشن کنید.</string>
+    <string name="openvibe_settings_show_paid_zen_title">نمایش مدل‌های پولی OpenCode Zen</string>
+    <string name="openvibe_settings_show_paid_zen_subtitle">به‌صورت پیش‌فرض فقط مدل‌های رایگان Zen نمایش داده می‌شوند. برای نمایش همه مدل‌ها روشن کنید یا مدل‌ها را جداگانه در تنظیمات OpenChamber تغییر دهید.</string>
     <string name="openvibe_settings_updates_title">به‌روزرسانی‌ها و نگهداری</string>
     <string name="openvibe_settings_version_kernel">اپن‌وایب v%1$s (%2$d) • کرنل %3$s</string>
     <string name="openvibe_settings_check_updates_btn">بررسی به‌روزرسانی</string>
