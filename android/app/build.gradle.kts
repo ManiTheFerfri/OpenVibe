@@ -13,13 +13,8 @@ plugins {
     id("opencode.android.application")
 }
 
-// The languages the app is translated into (docs/translating.md).
-val appLanguages = listOf(
-    "en", "am", "az", "bg", "bn", "bs", "ca", "cs", "da", "de", "dz", "el", "es", "et", "fa", "fi", "fo",
-    "fr", "hi", "hr", "hu", "hy", "in", "is", "it", "ja", "ka", "km", "ko", "lo", "lt", "lv", "mk",
-    "mn", "ms", "my", "nb", "ne", "nl", "pl", "pt-rBR", "ro", "ru", "si", "sk", "sl", "sq", "sr",
-    "sv", "tg", "th", "tk", "tr", "uk", "uz", "vi", "zh-rCN", "zh-rTW",
-)
+// Keep only English and Persian resources packaged in the APK (OpenVibe UI is en + fa; OpenChamber web UI bundles its own locales).
+val appLanguages = listOf("en", "fa")
 
 android {
     namespace = "ai.opencode.app"
@@ -59,6 +54,12 @@ android {
         jniLibs {
             useLegacyPackaging = true
             keepDebugSymbols += setOf("**/libproot_loader.so", "**/libproot_loader32.so")
+            // VoiceAvailability = false disables LiveRTC/WebRTC at runtime and VoiceCallService is removed from the manifest.
+            excludes += "**/libjingle_peerconnection_so.so"
+        }
+        dex {
+            // Compress classes.dex in the APK (~7-8 MiB download reduction).
+            useLegacyPackaging = true
         }
     }
     // Release builds are signed cleanly when OPENVIBE_KEYSTORE_PATH is configured (CI / phone release signing).

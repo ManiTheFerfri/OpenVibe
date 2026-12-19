@@ -12,6 +12,7 @@ DEBIAN_MIRROR="${OPENVIBE_DEBIAN_MIRROR:-https://deb.debian.org/debian}"
 CACHE_DIR="${OPENVIBE_ROOTFS_CACHE:-/mnt/d/Android/rootfs-cache}"
 DOWNLOAD_DIR="${CACHE_DIR}/downloads"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1735689600}"
+ZSTD_LEVEL="${OPENVIBE_ZSTD_LEVEL:-22}"
 ZSTD_LONG="${OPENVIBE_ZSTD_LONG:-27}"
 ZSTD_THREADS="${OPENVIBE_ZSTD_THREADS:-1}"
 
@@ -129,8 +130,42 @@ build_abi_rootfs() {
     "${stage}/etc/opencode" \
     "${stage}/usr/lib/systemd" \
     "${stage}/lib/systemd" \
-    "${stage}/etc/systemd"
+    "${stage}/etc/systemd" \
+    "${stage}/var/cache/debconf/"*
   find "${stage}" -type d -name '__pycache__' -prune -exec rm -rf {} +
+  find "${stage}" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
+  # Remove Perl build headers and POD docs (keep Perl runtime intact).
+  find "${stage}/usr/lib" "${stage}/usr/share/perl" -type f \( -name '*.h' -o -name '*.pod' \) -delete 2>/dev/null || true
+  # Remove legacy CJK/EBCDIC Perl Encode modules (UTF-8 and Latin-1 remain intact).
+  rm -rf \
+    "${stage}/usr/lib/"*/perl/*/auto/Encode/JP \
+    "${stage}/usr/lib/"*/perl/*/auto/Encode/CN \
+    "${stage}/usr/lib/"*/perl/*/auto/Encode/KR \
+    "${stage}/usr/lib/"*/perl/*/auto/Encode/TW \
+    "${stage}/usr/lib/"*/perl/*/auto/Encode/EBCDIC \
+    "${stage}/usr/lib/"*/perl-base/auto/Encode/JP \
+    "${stage}/usr/lib/"*/perl-base/auto/Encode/CN \
+    "${stage}/usr/lib/"*/perl-base/auto/Encode/KR \
+    "${stage}/usr/lib/"*/perl-base/auto/Encode/TW \
+    "${stage}/usr/lib/"*/perl-base/auto/Encode/EBCDIC
+  # Keep only UTF-*/ISO8859-1/UNICODE gconv converters + module index.
+  for gconv_dir in "${stage}/usr/lib/"*/gconv; do
+    [[ -d "${gconv_dir}" ]] || continue
+    find "${gconv_dir}" -maxdepth 1 -type f \
+      ! -name 'UTF-*' \
+      ! -name 'ISO8859-1.*' \
+      ! -name 'UNICODE.*' \
+      ! -name 'gconv-modules*' \
+      -delete
+  done
+  # Deduplicate exact git/scalar/git-shell copies in /usr/lib/git-core via relative symlinks to /usr/bin.
+  for git_bin in git scalar git-shell; do
+    if [[ -f "${stage}/usr/bin/${git_bin}" && -f "${stage}/usr/lib/git-core/${git_bin}" && ! -L "${stage}/usr/lib/git-core/${git_bin}" ]]; then
+      if cmp -s "${stage}/usr/bin/${git_bin}" "${stage}/usr/lib/git-core/${git_bin}"; then
+        ln -sf "../../bin/${git_bin}" "${stage}/usr/lib/git-core/${git_bin}"
+      fi
+    fi
+  done
 
   # Ensure standard FHS & OpenVibe runtime directories exist
   mkdir -p \
@@ -159,8 +194,22 @@ build_abi_rootfs() {
   tar -xJf "${DOWNLOAD_DIR}/${node_txz}" -C "${node_tmp}" --strip-components=1
   cp -a "${node_tmp}/bin/." "${stage}/usr/local/bin/"
   cp -a "${node_tmp}/lib/." "${stage}/usr/local/lib/"
-  rm -rf "${node_tmp}"
+  rm -rf "${node_tmp}" "${stage}/usr/local/lib/node_modules/corepack" "${stage}/usr/local/bin/corepack"
   chmod 0755 "${stage}/usr/local/bin/node"
+  # Strip debug/symbol tables from Node.js (~19 MiB raw saved; preserves .dynsym for dynamic linking).
+  local node_strip_tool=""
+  if command -v llvm-strip >/dev/null 2>&1; then
+    node_strip_tool="$(command -v llvm-strip)"
+  elif [[ "${upstream_arch}" == "arm64" ]] && command -v aarch64-linux-gnu-strip >/dev/null 2>&1; then
+    node_strip_tool="$(command -v aarch64-linux-gnu-strip)"
+  elif [[ "${upstream_arch}" == "x64" ]] && command -v strip >/dev/null 2>&1; then
+    node_strip_tool="$(command -v strip)"
+  fi
+  if [[ -n "${node_strip_tool}" ]]; then
+    "${node_strip_tool}" --strip-unneeded "${stage}/usr/local/bin/node"
+  else
+    echo "WARN: no compatible strip tool found for ${upstream_arch} node binary" >&2
+  fi
 
   # Install @openchamber/web@${OPENCHAMBER_VERSION} offline for target ABI so mobile app needs zero runtime npm install.
   echo "[rootfs] Installing @openchamber/web@${OPENCHAMBER_VERSION} for linux-${upstream_arch}..."
@@ -181,12 +230,26 @@ build_abi_rootfs() {
     --no-audit \
     "@openchamber/web@${OPENCHAMBER_VERSION}"
 
-  # Trim source maps, unused voice addons, multi-arch prebuilds, and bun-pty so rootfs stays lean and single-ABI aligned.
+  # Trim source maps, unused voice addons, TypeScript declarations/sources/markdown, disabled libfff_c.so,
+  # duplicate ripgrep, multi-arch prebuilds, and bun-pty so rootfs stays lean and single-ABI aligned.
   echo "[rootfs] Trimming @openchamber/web (${android_abi})..."
   local nm_dir="${stage}/usr/local/lib/node_modules"
-  find "${nm_dir}" -type f -name '*.map' -delete
+  find "${nm_dir}" -type f \( \
+    -name '*.map' -o \
+    -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o \
+    -name '*.md' -o -name '*.markdown' \
+  \) -delete
+  find "${nm_dir}" -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.mts' \) \
+    ! -path '*/@openchamber/sdk/scripts/*' -delete
+  find "${nm_dir}" -type f -name 'libfff_c.so' -delete
   rm -rf "${nm_dir}/@openchamber/web/node_modules/bun-pty"
   find "${nm_dir}" -type d \( -name 'sherpa-onnx-*' -o -name 'piper-phonemize-*' -o -name '7zip-bin' \) -prune -exec rm -rf {} +
+  # Reuse Debian's /usr/bin/rg instead of shipping a duplicate ripgrep binary inside @vscode/ripgrep.
+  if [[ -x "${stage}/usr/bin/rg" ]]; then
+    find "${nm_dir}" -type f -path '*/@vscode/ripgrep*/bin/rg' | while IFS= read -r dup_rg; do
+      ln -sf /usr/bin/rg "${dup_rg}"
+    done
+  fi
   local keep_prebuild="linux-${upstream_arch}"
   while IFS= read -r -d '' prebuilds_dir; do
     for sub in "${prebuilds_dir}"/*; do
@@ -287,12 +350,16 @@ PY
 
   # Memory tradeoff note: --long=27 uses a 128 MiB zstd window (current committed archives use 27).
   # --long=23 (8 MiB window) significantly reduces extraction RAM on budget devices on the next full rootfs rebuild.
-  echo "[pack] Creating ${out_zst} (uncompressed=${uncompressed_bytes} bytes, inodes=${inode_count}, long=${ZSTD_LONG}, threads=${ZSTD_THREADS})..."
+  echo "[pack] Creating ${out_zst} (uncompressed=${uncompressed_bytes} bytes, inodes=${inode_count}, level=${ZSTD_LEVEL}, long=${ZSTD_LONG}, threads=${ZSTD_THREADS})..."
+  local zstd_args=("-${ZSTD_LEVEL}" "--long=${ZSTD_LONG}" "-T${ZSTD_THREADS}")
+  if [[ "${ZSTD_LEVEL}" -ge 20 ]]; then
+    zstd_args=("--ultra" "${zstd_args[@]}")
+  fi
   tar --numeric-owner --owner=0 --group=0 --sort=name \
     --mtime="@${SOURCE_DATE_EPOCH}" \
     --pax-option="exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime" \
     -C "${stage}" -cf - . \
-    | zstd -19 "--long=${ZSTD_LONG}" "-T${ZSTD_THREADS}" -f -o "${out_zst}.tmp"
+    | zstd "${zstd_args[@]}" -f -o "${out_zst}.tmp"
   mv "${out_zst}.tmp" "${out_zst}"
   sha256_hex=$(sha256sum "${out_zst}" | awk '{print $1}')
 
