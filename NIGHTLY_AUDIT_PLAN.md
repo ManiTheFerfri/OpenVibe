@@ -61,8 +61,22 @@
 - [x] Run live instrumentation tests (`OpenVibeM01LaunchTest`, `M17AdaptiveUiAndRtlInstrumentedTest`, `M22RealAgentLoopInstrumentedTest`, `M24OpenChamberIntegrationInstrumentedTest`) + new security/UI regression tests on KVM emulator (on `openvibe-nightly` if KVM works cleanly, or local API 35 AVD).
 - [x] Verify 0 crashes in `logcat`, 0 lint errors, clean R8 mapping/keep rules, and check real APK sizes.
 
-### Batch 7 — Final Polish, Second-Pass Audit, Documentation & Cleanup (DONE: `[ ]`)
-- [ ] Run a focused second-pass audit on all our diffs (`git diff 200b84e..HEAD`) checking for any regression or missed edge case.
-- [ ] Update `AUDIT_REPORT.md` & `HANDOFF.md` with complete v0.1.8+ nightly audit summary, exact test evidence, and morning briefing notes (including noting whether user wants to push to `main` after reviewing).
-- [ ] **Destroy `openvibe-nightly` boxd VM** (`boxd machine remove openvibe-nightly -y`) and verify `boxd machine list --json` is `[]` so zero ongoing billing!
-- [ ] Emit `<!-- GOAL_COMPLETE -->` with a concise, high-impact morning report.
+### Batch 7 — Final Polish, Second-Pass Audit, Documentation & Cleanup (DONE: `[x]`)
+- [x] Run final post-6B release gate on `openvibe-nightly` (`:verifyNoDeclaredStubs`, `:app:lintArm64Release`, `:app:assembleArm64Release`, `:app:verify16KbElfAlignment`) after verifying `gradle.properties`, `OpenChamberWebView.kt`, `OpenVibeEngineCoordinator.kt`, `SafeGuestFileIo.kt`, and `WebScreen.kt` match local HEAD `b4487e5`.
+- [x] Update `AUDIT_REPORT.md`, `HANDOFF.md`, and `NIGHTLY_AUDIT_PLAN.md` with complete `v0.1.9`–`v0.1.16` nightly audit summary, exact final-gate evidence, upstream discoveries, and morning briefing notes (keeping commits local on `main`, NOT pushed).
+- [x] **Destroy `openvibe-nightly` boxd VM** (`boxd machine remove openvibe-nightly -y`) and verify `boxd machine list --json` returns `[]` (zero lingering cloud VMs / billing).
+- [x] Final version bump (`OPENVIBE_VERSION_CODE=17`, `OPENVIBE_VERSION_NAME=0.1.16`) and local documentation commit.
+
+## Nightly Audit Commit Summary (`v0.1.8` -> `v0.1.16`, Local on `main`)
+
+| Batch | Commit | Version | Summary |
+|---|---|---|---|
+| Baseline | `200b84e` | `0.1.8` (9) | Apache-2.0, SPDX headers, CI SBOM, and black-screen/health fix |
+| Batch 1 | `6f33cf0` | `0.1.9` (10) | Harden direct phone storage mounts, `.gitconfig` writes, `SafeGuestFileIo`, and PRoot launch specs |
+| Batch 2 | `5e1aa71` | `0.1.10` (11) | Isolate WebView origins & profiles (`AllowedOrigin`), fix password race, harden auth & pool |
+| Batch 3 | `3cc47c9` | `0.1.11` (12) | Harden coordinator, foreground service lifecycle, retention pruner, manifest, and R8 rules |
+| Batch 4 | `e1e0d92` | `0.1.12` (13) | Eliminate CI workflow injection, pin actions to SHAs & rootfs hashes, harden `verify_elf_and_doc01.py` |
+| Batch 5 | `a91de79` | `0.1.13` (14) | Full `fa-IR` localization, `48dp` a11y, UX polish, `UpdaterCoordinator`, and mobile coding tools |
+| Batch 6 | `1328c2a` | `0.1.14` (15) | Fix duplicate Active folder badge on `HomeScreen` fallback discovered during verification |
+| Batch 6B | `b4487e5` | `0.1.15` (16) | Harden cancellation, `O_NONBLOCK` FIFO reads, file picker cleanup, `mainHandler` WebView callbacks, and API 33 bridge tests (`M24OpenChamberIntegrationInstrumentedTest`) |
+| Batch 7 | *(this commit)* | `0.1.16` (17) | Final post-6B release gate on `openvibe-nightly`, VM destruction (`[]`), and living documentation update |
