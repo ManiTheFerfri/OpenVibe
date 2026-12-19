@@ -14,7 +14,8 @@ and android/core/src/main/assets/licenses/ for bundled license texts.
 -------------------------------------------------------------------------------
 Portions of this repository (including the inherited ai.opencode.* Android
 modules and design system scaffold) are derived from anomalyco/opencode-mobile,
-licensed under the MIT License:
+licensed under the MIT License (verbatim upstream LICENSE, git blob
+66aed1269d38e8aa2c090fbe20c52775e0fa9b32 on default branch dev):
   Copyright (c) 2026 Anomaly
 Full text: android/core/src/main/assets/licenses/opencode-mobile-MIT.txt
 
@@ -40,8 +41,9 @@ PRoot's "or any later version" clause). Full license texts are bundled at:
 libproot.so and libproot_loader.so are invoked as separate OS processes via
 exec and remain separate works from OpenVibe's Apache-2.0 Kotlin/Compose code.
 
-Corresponding source (exact pinned upstream source tarballs, patches, and
-build script) is attached to each official GitHub Release as
+Corresponding source (exact vendored upstream source tarballs under
+third_party/gpl-sources/, patches, and build script) is published in this
+repository and attached to each official GitHub Release as
 openvibe-<version>-gpl-sources.tar.gz.
 
 -------------------------------------------------------------------------------
@@ -54,19 +56,39 @@ contains bundled math fonts under their own licenses (see
 android/core/src/main/assets/licenses/jlatexmath-android-LICENSE.txt and
 android/core/src/main/assets/licenses/GPL-2.0.txt).
 
-Corresponding source for jlatexmath-android v0.2.0 is included in each
-official GitHub Release's openvibe-<version>-gpl-sources.tar.gz archive.
+Corresponding source for jlatexmath-android v0.2.0 is vendored under
+third_party/gpl-sources/ and included in each official GitHub Release's
+openvibe-<version>-gpl-sources.tar.gz archive.
 
 -------------------------------------------------------------------------------
-4. Bundled guest runtime & Debian packages
+4. OpenCode & embedded Bun runtime (MIT + LGPL-2.0 / LGPL-2.1 / others)
 -------------------------------------------------------------------------------
-The bundled rootfs archive contains:
+The bundled OpenCode 2.5.1 binary (https://github.com/anomalyco/opencode) is
+MIT-licensed (Copyright (c) 2025 opencode; full text at
+android/core/src/main/assets/licenses/opencode-MIT.txt).
+
+OpenCode is distributed as a compiled single executable embedding the Bun
+runtime (https://github.com/oven-sh/bun). Bun itself is MIT-licensed, and
+statically links third-party components including:
+  - JavaScriptCore / WebKit (https://github.com/oven-sh/webkit): LGPL-2.0
+    (full text at android/core/src/main/assets/licenses/LGPL-2.0.txt)
+  - tinycc: LGPL-2.1
+    (full text at android/core/src/main/assets/licenses/LGPL-2.1.txt)
+  - Additional statically linked libraries (boringssl, lol-html, ls-qpack,
+    lsquic, simdutf, uSockets, libicu, libbase64, etc.) listed verbatim in
+    android/core/src/main/assets/licenses/bun-LICENSE.md.
+
+OpenCode is executed as a separate Linux guest process inside PRoot and is
+not linked into OpenVibe's Apache-2.0 Android code.
+
+-------------------------------------------------------------------------------
+5. Other bundled guest runtimes & Debian packages
+-------------------------------------------------------------------------------
+The bundled rootfs archive also contains:
   - Debian 13 (trixie) minbase packages: per-package copyright files are
-    retained at /usr/share/doc/*/copyright (effective on rootfs builds from
-    rootfs-builder/build_rootfs.sh onward).
+    retained at /usr/share/doc/*/copyright.
   - Node.js 24.24.0 (MIT core with bundled third-party components; upstream
     LICENSE retained at /usr/local/share/licenses/nodejs/LICENSE in the rootfs).
-  - OpenCode 2.5.1 (MIT) — https://github.com/anomalyco/opencode
   - @openchamber/web 2.10.2 (MIT) — https://github.com/openchamber/openchamber
     (transitive npm LICENSE*/NOTICE*/COPYING* files retained during trimming).
 

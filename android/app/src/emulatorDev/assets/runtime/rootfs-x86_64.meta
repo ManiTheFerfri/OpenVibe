@@ -4,8 +4,8 @@
   "opencode_bundled_version": "2.5.1",
   "node_bundled_version": "24.24.0",
   "openchamber_bundled_version": "2.10.2",
-  "uncompressed_bytes": 728564085,
-  "inode_count": 18605,
-  "compressed_sha256_hex": "6542597b4d938b9be0d7052cc83e1490a1c0870b841b34f4c001adc738783bc0",
+  "uncompressed_bytes": 731179637,
+  "inode_count": 18883,
+  "compressed_sha256_hex": "418d729f5f878176f674e9641e806f8694e6167b20697b959cbd5638227ad69e",
   "shim_count": 27
 }

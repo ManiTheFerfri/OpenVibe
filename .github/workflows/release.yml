@@ -633,10 +633,10 @@ jobs:
                   "name": "opencode",
                   "version": opencode_ver,
                   "purl": f"pkg:github/anomalyco/opencode@v{opencode_ver}",
-                  "licenses": [{"expression": "MIT"}],
+                  "licenses": [{"expression": "NOASSERTION"}],
                   "properties": [
                       {"name": "openvibe:source", "value": "rootfs-builder/build_rootfs.sh"},
-                      {"name": "openvibe:note", "value": "Compiled single binary embedding Bun runtime and third-party notices"},
+                      {"name": "openvibe:note", "value": "OpenCode core is MIT; compiled single binary embeds Bun runtime (MIT core with statically linked JavaScriptCore/WebKit LGPL-2.0, tinycc LGPL-2.1, boringssl, libicu, etc. — see android/core/src/main/assets/licenses/bun-LICENSE.md)"},
                   ],
               },
               {
@@ -742,28 +742,13 @@ jobs:
 
           GPL_SOURCES_NAME="openvibe-${VERSION_NAME}-gpl-sources.tar.gz"
           export GPL_SOURCES_NAME
-          PROOT_COMMIT="313522956f1b189a231ae26e06b345c323eb8f44"
-          PROOT_SHA256="06910966d9435c7ca8b4e12d17f7064adedb8128f693249a3e5cf83d7f28f130"
-          TALLOC_VER="2.4.3"
-          TALLOC_SHA256="dc46c40b9f46bb34dd97fe41f548b0e8b247b77a918576733c528e83abd854dd"
-          JLATEX_COMMIT="cc2a83dcf695028b5588f91a90734d94eb5bd02b"
-          JLATEX_SHA256="b05a856e88be918d1b45881f7bff36c21c2dbf7aa462c191387d570c15eff80c"
-
           GPL_STAGE="$(mktemp -d -t openvibe-gpl-sources-XXXXXX)"
           trap 'rm -rf "$GPL_STAGE"' EXIT
           mkdir -p "$GPL_STAGE/upstream" "$GPL_STAGE/openvibe-proot-build/native/proot-patches" "$GPL_STAGE/licenses"
 
-          curl -fsSL --retry 5 -o "$GPL_STAGE/upstream/proot-${PROOT_COMMIT}.tar.gz" \
-            "https://codeload.github.com/termux/proot/tar.gz/${PROOT_COMMIT}"
-          printf '%s  %s\n' "$PROOT_SHA256" "$GPL_STAGE/upstream/proot-${PROOT_COMMIT}.tar.gz" | sha256sum -c -
-
-          curl -fsSL --retry 5 -o "$GPL_STAGE/upstream/talloc-${TALLOC_VER}.tar.gz" \
-            "https://www.samba.org/ftp/talloc/talloc-${TALLOC_VER}.tar.gz"
-          printf '%s  %s\n' "$TALLOC_SHA256" "$GPL_STAGE/upstream/talloc-${TALLOC_VER}.tar.gz" | sha256sum -c -
-
-          curl -fsSL --retry 5 -o "$GPL_STAGE/upstream/jlatexmath-android-${JLATEX_COMMIT}.tar.gz" \
-            "https://codeload.github.com/noties/jlatexmath-android/tar.gz/${JLATEX_COMMIT}"
-          printf '%s  %s\n' "$JLATEX_SHA256" "$GPL_STAGE/upstream/jlatexmath-android-${JLATEX_COMMIT}.tar.gz" | sha256sum -c -
+          # Package vendored upstream source tarballs (verified against committed SHA256SUMS.txt; zero codeload drift).
+          (cd third_party/gpl-sources && sha256sum -c SHA256SUMS.txt)
+          cp -a third_party/gpl-sources/*.tar.gz third_party/gpl-sources/SHA256SUMS.txt "$GPL_STAGE/upstream/"
 
           cp -a rootfs-builder/build_proot_ndk.py "$GPL_STAGE/openvibe-proot-build/"
           cp -a rootfs-builder/native/proot-patches/. "$GPL_STAGE/openvibe-proot-build/native/proot-patches/"
@@ -771,8 +756,12 @@ jobs:
           cp -a \
             android/core/src/main/assets/licenses/GPL-2.0.txt \
             android/core/src/main/assets/licenses/GPL-3.0.txt \
+            android/core/src/main/assets/licenses/LGPL-2.0.txt \
+            android/core/src/main/assets/licenses/LGPL-2.1.txt \
             android/core/src/main/assets/licenses/LGPL-3.0.txt \
             android/core/src/main/assets/licenses/jlatexmath-android-LICENSE.txt \
+            android/core/src/main/assets/licenses/bun-LICENSE.md \
+            android/core/src/main/assets/licenses/opencode-MIT.txt \
             "$GPL_STAGE/licenses/"
 
           tar --numeric-owner --owner=0 --group=0 --sort=name \
