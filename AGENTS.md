@@ -298,7 +298,7 @@ Breaking any item below is a **merge blocker** and/or triggers an automated CI f
 - **DO NOT** weaken `network_security_config.xml` to permit global cleartext HTTP, or trust user certificates outside `<debug-overrides>`.
 - **DO NOT** attach `@JavascriptInterface` globally to `OpenChamberWebView` or expose `OpenVibeBridge` to remote chambers or `*.cloudflareaccess.com`.
 - **DO NOT** pass raw secrets (`OPENCHAMBER_UI_PASSWORD`, `OPENCODE_CONFIG_CONTENT`, API keys, PATs) on PRoot command-line argv, in logs, or in Compose UI state.
-- **DO NOT** bind-mount the entire `/storage/emulated/0` or allow `/storage/<vol>/Android`, `Android/data`, `Android/obb`, `/data`, `/system` in `DirectPhoneStorageManager`.
+- **DO NOT** bind-mount the entire `/storage/emulated/0` by default (only when the user explicitly selects the storage root, matching Section 5.1) or allow `/storage/<vol>/Android`, `Android/data`, `Android/obb`, `/data`, `/system` in `DirectPhoneStorageManager`.
 - **DO NOT** interpolate `${{ ... }}` directly inside `run:` shell/Python blocks in `.github/workflows/*.yml`, export signing secrets into `$GITHUB_ENV`, use unpinned mutable GitHub Action tags (`@v4` without 40-char SHA), or re-add `push.branches: [main]` to `release.yml`.
 - **DO NOT** commit `*.tar.zst`, `*.apk`, `*.keystore`, `*.jks`, `.env*`, or `local.properties` into Git.
 - **DO NOT** weaken or mock away the system under test in unit/instrumentation tests just to make CI green.
@@ -360,7 +360,7 @@ cd android
 # Replace :feature:settings with any touched :feature:{system,media,composer,transcript,drawer,session}
 ```
 
-**Tier 2 — Script, Workflow, Haptics & Localization Parity Checks** *(host-only, seconds)*:
+**Tier 2 — Script, Workflow, Haptics & Localization Parity Checks** *(host-only, seconds; run in **Linux / WSL / Git Bash** — POSIX shell syntax for `bash -n` and `<<'PY'` heredocs)*:
 ```bash
 # Shell, JS shim, Python verifier syntax
 bash -n rootfs-builder/build_rootfs.sh
@@ -379,18 +379,50 @@ for path in sorted(glob.glob(".github/workflows/*.yml")):
 print("WORKFLOWS OK")
 PY
 
-# Verify en & fa string keys + positional format specifiers match
+# Verify en & fa string keys, positional format specifiers (incl. flags/width/precision), and zero bare %s/%d
 python3 - <<'PY'
 import re, xml.etree.ElementTree as ET
-fmt = re.compile(r"%[0-9]+\$[sdfox]")
+# Matches %% (consumed as literal pair) or any printf-style placeholder (no space flag, avoiding "50% done" false positives)
+any_fmt = re.compile(r"%%|%([0-9]+\$)?[-+#0,(]*[0-9]*(?:\.[0-9]+)?[a-zA-Z%]")
+pos_fmt = re.compile(r"^[0-9]+\$[-+#0,(]*[0-9]*(?:\.[0-9]+)?[a-zA-Z]$")
 def load(p):
-    return {e.attrib["name"]: (e.text or "") for e in ET.parse(p).getroot().findall("string")}
+    return {
+        e.attrib["name"]: ((e.text or ""), e.attrib.get("formatted") != "false")
+        for e in ET.parse(p).getroot().findall("string")
+    }
+def check_placeholders(val):
+    tokens = []
+    for m in any_fmt.finditer(val):
+        raw = m.group(0)
+        if raw == "%%":
+            continue
+        spec = raw[1:]  # strip leading %
+        if not pos_fmt.match(spec):
+            return None, raw
+        tokens.append(spec)
+    return sorted(tokens), None
 en = load("android/app/src/main/res/values/strings.xml")
 fa = load("android/app/src/main/res/values-fa/strings.xml")
 ov_en = {k: v for k, v in en.items() if k.startswith("openvibe_")}
 missing = sorted(set(ov_en) - set(fa))
-bad_fmt = [k for k in ov_en if k in fa and sorted(fmt.findall(ov_en[k])) != sorted(fmt.findall(fa[k]))]
-assert not missing and not bad_fmt, f"missing={missing} bad_fmt={bad_fmt}"
+bad_pos, bad_fmt = [], []
+for k, (en_val, en_fmt) in ov_en.items():
+    if not en_fmt:
+        continue
+    en_toks, en_bad = check_placeholders(en_val)
+    if en_bad:
+        bad_pos.append((k, "en", en_bad))
+        continue
+    if k in fa:
+        fa_val, fa_fmt = fa[k]
+        if not fa_fmt:
+            continue
+        fa_toks, fa_bad = check_placeholders(fa_val)
+        if fa_bad:
+            bad_pos.append((k, "fa", fa_bad))
+        elif en_toks != fa_toks:
+            bad_fmt.append((k, en_toks, fa_toks))
+assert not missing and not bad_pos and not bad_fmt, f"missing={missing} bad_pos={bad_pos} bad_fmt={bad_fmt}"
 print(f"LOCALIZATION OK ({len(ov_en)} openvibe_* keys)")
 PY
 ```
@@ -528,9 +560,11 @@ Preserve all existing deterministic & size-reduction guarantees in `build_rootfs
 ## 11. CI/CD, Versioning, Licensing & Release Gates
 
 ### 11.1 Copy-Pasteable Pre-Commit, Version-Bump & Release Commands
+*(Run in **Linux / WSL / Git Bash** — commands below use POSIX `grep`, `awk`, `xargs`, and `cut`.)*
 ```bash
-# 1. Check staged line count outside android/gradle.properties (if > 5, version bump is REQUIRED by ci.yml)
-git diff --cached --numstat -- . ':!android/gradle.properties' | awk '{a+=$1+$2} END {print "Changed lines:", a+0}'
+# 1. Check total branch + staged changed lines outside android/gradle.properties (if > 5, version bump is REQUIRED by ci.yml)
+git diff --cached --numstat "$(git merge-base origin/main HEAD)" -- . ':!android/gradle.properties' \
+  | awk '{a+=$1+$2} END {print "Total branch + staged lines:", a+0}'
 
 # 2. Check current version in android/gradle.properties
 grep -E '^OPENVIBE_VERSION_(CODE|NAME)=' android/gradle.properties
