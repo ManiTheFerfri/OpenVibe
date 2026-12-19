@@ -367,20 +367,20 @@ class OpenVibeEngineCoordinator(
 
     suspend fun setShowPaidZenModels(showPaid: Boolean): Result<Int> = coordinatorMutex.withLock {
         prefsRepo.setShowPaidZenModels(showPaid)
-        prefsRepo.setFreeZenModelsSeeded(false)
         val running = serverState.value as? OpenChamberServerState.Running
             ?: return@withLock Result.success(0)
-        val res = OpenChamberModelVisibilitySync.applyZenModelVisibility(
+        syncZenModelVisibilityLocked(running)
+    }
+
+    private suspend fun syncZenModelVisibilityLocked(running: OpenChamberServerState.Running): Result<Int> =
+        OpenChamberModelVisibilitySync.applyPendingZenModelVisibility(
+            prefsRepo = prefsRepo,
             baseUrl = running.baseUrl,
             uiPassword = running.uiPassword,
             guestWorkDir = running.workspaceGuestDir,
-            showPaidModels = showPaid,
-        )
-        if (res.isSuccess && !showPaid) {
-            prefsRepo.setFreeZenModelsSeeded(true)
+        ).onFailure { err ->
+            Log.w(TAG, "Deferred OpenChamber Zen model visibility sync (${err.javaClass.simpleName})")
         }
-        res
-    }
 
     suspend fun saveGitPat(host: String, username: String, pat: String): Result<Unit> = runCatching {
         val cleanHost = host.trim().lowercase().ifEmpty { "github.com" }
@@ -475,6 +475,7 @@ class OpenVibeEngineCoordinator(
 
         val existing = serverManager.state.value
         if (!forceRestart && existing is OpenChamberServerState.Running && existing.workspaceGuestDir == resolvedWorkspace.guestWorkDir) {
+            syncZenModelVisibilityLocked(existing)
             return Result.success(existing)
         }
 
@@ -568,26 +569,9 @@ class OpenVibeEngineCoordinator(
         } else {
             serverManager.startOrReuse(startConfig)
         }
-        if (startResult.isFailure) {
-            teardownProxiesLocked()
-        } else {
-            val running = startResult.getOrNull()
-            if (running != null && !prefs.showPaidZenModels && !prefs.freeZenModelsSeeded) {
-                val seedRes = OpenChamberModelVisibilitySync.applyZenModelVisibility(
-                    baseUrl = running.baseUrl,
-                    uiPassword = running.uiPassword,
-                    guestWorkDir = running.workspaceGuestDir,
-                    showPaidModels = false,
-                )
-                seedRes.onSuccess { hiddenCount ->
-                    prefsRepo.setFreeZenModelsSeeded(true)
-                    Log.i(TAG, "Seeded OpenChamber free-only Zen filter (hidden $hiddenCount paid models)")
-                }.onFailure { err ->
-                    Log.w(TAG, "Deferred OpenChamber free-only Zen filter seed: ${err.message}")
-                }
-            }
-        }
         return startResult
+            .onFailure { teardownProxiesLocked() }
+            .onSuccess { syncZenModelVisibilityLocked(it) }
     }
 
     private fun installControlBridgeHandler() {
