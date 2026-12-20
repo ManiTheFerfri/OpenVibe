@@ -2,6 +2,11 @@
 package ai.openvibe.android.app
 
 import ai.opencode.app.R
+import ai.opencode.core.motion.Motion
+import ai.opencode.core.motion.MotionSwap
+import ai.opencode.core.motion.motionBlurReveal
+import ai.opencode.core.motion.motionPress
+import ai.opencode.core.motion.rememberReduceMotion
 import ai.opencode.core.ui.LtrCodeSubtree
 import ai.opencode.core.ui.OpenCodeFonts
 import ai.opencode.core.ui.OpenCodeIcon
@@ -21,8 +26,10 @@ import ai.openvibe.android.ui.state.UiHarnessConstants
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,7 +48,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -71,6 +81,7 @@ fun OpenVibeRootNavHost(
     modifier: Modifier = Modifier,
 ) {
     val colors = OpenCodeTheme.colors
+    val reduceMotion = rememberReduceMotion()
     val safPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
@@ -99,7 +110,10 @@ fun OpenVibeRootNavHost(
             modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier.entranceReveal(0, reduceMotion),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
                     text = stringResource(R.string.openvibe_bootstrap_title),
                     style = OpenCodeTextStyles.title1.copy(fontWeight = FontWeight.SemiBold),
@@ -120,6 +134,7 @@ fun OpenVibeRootNavHost(
                 border = BorderStroke(1.dp, colors.border),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .entranceReveal(1, reduceMotion)
                     .testTag("openvibe_bootstrap_status_card"),
             ) {
                 Column(
@@ -130,26 +145,34 @@ fun OpenVibeRootNavHost(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        if (engineSnapshot.runtimeState == EngineRuntimeState.READY_IDLE) {
-                            OpenCodeIcon(
-                                symbol = SFSymbol.CheckmarkCircleFill,
-                                contentDescription = stringResource(R.string.openvibe_bootstrap_status_ready),
-                                tint = colors.accent,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        } else if (engineSnapshot.runtimeState != EngineRuntimeState.BOOTSTRAP_FAILED) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = colors.accent,
+                        MotionSwap(
+                            value = engineSnapshot.runtimeState,
+                            modifier = Modifier.size(22.dp),
+                        ) { state ->
+                            when {
+                                state == EngineRuntimeState.READY_IDLE -> OpenCodeIcon(
+                                    symbol = SFSymbol.CheckmarkCircleFill,
+                                    contentDescription = stringResource(R.string.openvibe_bootstrap_status_ready),
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                state != EngineRuntimeState.BOOTSTRAP_FAILED -> CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.accent,
+                                )
+                            }
+                        }
+                        MotionSwap(
+                            value = bootstrapStatusText(engineSnapshot.runtimeState),
+                            modifier = Modifier.weight(1f),
+                        ) { status ->
+                            Text(
+                                text = status,
+                                style = OpenCodeTextStyles.headline,
+                                color = colors.strongText,
                             )
                         }
-                        Text(
-                            text = bootstrapStatusText(engineSnapshot.runtimeState),
-                            style = OpenCodeTextStyles.headline,
-                            color = colors.strongText,
-                            modifier = Modifier.weight(1f),
-                        )
                     }
 
                     LtrCodeSubtree {
@@ -190,6 +213,7 @@ fun OpenVibeRootNavHost(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
+                    .entranceReveal(2, reduceMotion)
                     .defaultMinSize(minHeight = UiHarnessConstants.MIN_TOUCH_TARGET_DP)
                     .testTag("openvibe_saf_picker_btn"),
             ) {
@@ -202,9 +226,11 @@ fun OpenVibeRootNavHost(
                     text = stringResource(R.string.openvibe_bootstrap_recent_projects),
                     style = OpenCodeTextStyles.headline,
                     color = colors.strongText,
+                    modifier = Modifier.entranceReveal(3, reduceMotion),
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    projects.forEach { project ->
+                    projects.forEachIndexed { cardIndex, project ->
+                        val cardInteractions = remember { MutableInteractionSource() }
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = colors.groupedCard,
@@ -212,7 +238,12 @@ fun OpenVibeRootNavHost(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = UiHarnessConstants.MIN_TOUCH_TARGET_DP)
-                                .clickable { onOpenProject(project) }
+                                .entranceReveal(4 + cardIndex, reduceMotion)
+                                .motionPress(cardInteractions)
+                                .clickable(
+                                    interactionSource = cardInteractions,
+                                    indication = ripple(),
+                                ) { onOpenProject(project) }
                                 .testTag("openvibe_project_card_${project.projectUuid}"),
                         ) {
                             Row(
@@ -257,6 +288,19 @@ fun OpenVibeRootNavHost(
             }
         }
     }
+}
+
+/**
+ * The bootstrap screen's staggered entrance: each section arrives on the surface role `index`
+ * beats apart, blurring and rising into place (a plain fade under Reduce Motion).
+ */
+@Composable
+private fun Modifier.entranceReveal(index: Int, reduceMotion: Boolean): Modifier {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(1f, Motion.surface.staggered(index, reduceMotion = reduceMotion))
+    }
+    return motionBlurReveal(progress.value, Motion.blurPanel, Motion.entranceRise, reduceMotion)
 }
 
 @Composable
