@@ -5,6 +5,10 @@ import ai.opencode.app.R
 import ai.opencode.core.dependencies.dependency
 import ai.opencode.core.haptics.Haptic
 import ai.opencode.core.haptics.HapticsClient
+import ai.opencode.core.motion.Motion
+import ai.opencode.core.motion.MotionSwap
+import ai.opencode.core.motion.motionBlurReveal
+import ai.opencode.core.motion.rememberReduceMotion
 import ai.opencode.core.ui.LtrCodeSubtree
 import ai.opencode.core.ui.OpenCodeAlertDialog
 import ai.opencode.core.ui.OpenCodeFonts
@@ -20,6 +24,7 @@ import ai.openvibe.android.workspace.direct.DirectPhoneStorageManager
 import ai.openvibe.android.workspace.direct.RecentPhoneWorkspace
 import ai.openvibe.android.workspace.direct.ResolvedPhoneWorkspace
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -107,6 +112,7 @@ fun HomeScreen(
     val colors = OpenCodeTheme.colors
     val haptics = remember { dependency(HapticsClient) }
     val layoutDir = LocalLayoutDirection.current
+    val reduceMotion = rememberReduceMotion()
     val activeLabel = stringResource(R.string.openvibe_state_active)
 
     var showLogs by rememberSaveable { mutableStateOf(false) }
@@ -128,7 +134,9 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .entranceReveal(0, reduceMotion),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -190,7 +198,10 @@ fun HomeScreen(
 
             // Card 1: Engine Boot & OpenChamber Status
             Surface(
-                modifier = Modifier.fillMaxWidth().testTag("openvibe_bootstrap_status_card"),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .entranceReveal(1, reduceMotion)
+                    .testTag("openvibe_bootstrap_status_card"),
                 shape = RoundedCornerShape(16.dp),
                 color = colors.groupedCard,
                 border = BorderStroke(1.dp, colors.border),
@@ -199,7 +210,11 @@ fun HomeScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    EngineStatusHeader(bootstrapState = bootstrapState, serverState = serverState)
+                    EngineStatusHeader(
+                        bootstrapState = bootstrapState,
+                        serverState = serverState,
+                        reduceMotion = reduceMotion,
+                    )
 
                     val canOpen = serverState is OpenChamberServerState.Running
                     val isStarting = serverState is OpenChamberServerState.Starting ||
@@ -364,7 +379,10 @@ fun HomeScreen(
 
             // Card 2: Direct Phone Storage & Folder Picker
             Surface(
-                modifier = Modifier.fillMaxWidth().testTag("openvibe_storage_card"),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .entranceReveal(2, reduceMotion)
+                    .testTag("openvibe_storage_card"),
                 shape = RoundedCornerShape(16.dp),
                 color = colors.groupedCard,
                 border = BorderStroke(1.dp, colors.border),
@@ -561,7 +579,9 @@ fun HomeScreen(
 
             // Card 3: Remote Chambers
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .entranceReveal(3, reduceMotion),
                 shape = RoundedCornerShape(16.dp),
                 color = colors.groupedCard,
                 border = BorderStroke(1.dp, colors.border),
@@ -695,12 +715,71 @@ fun HomeScreen(
     }
 }
 
+private enum class StatusIndicator { None, Working, Ready }
+
 @Composable
 private fun EngineStatusHeader(
     bootstrapState: BootstrapUiState,
     serverState: OpenChamberServerState,
+    reduceMotion: Boolean,
 ) {
     val colors = OpenCodeTheme.colors
+    val statusTitle = when {
+        bootstrapState is BootstrapUiState.Failed ->
+            stringResource(R.string.openvibe_home_status_bootstrap_error)
+        serverState is OpenChamberServerState.Running ->
+            stringResource(R.string.openvibe_home_status_ready)
+        serverState is OpenChamberServerState.Failed ->
+            stringResource(R.string.openvibe_home_status_failed)
+        bootstrapState is BootstrapUiState.Extracting ->
+            stringResource(R.string.openvibe_home_status_extracting)
+        bootstrapState is BootstrapUiState.Verifying ->
+            stringResource(R.string.openvibe_home_status_verifying)
+        serverState is OpenChamberServerState.Starting ->
+            stringResource(R.string.openvibe_home_status_starting)
+        else -> stringResource(R.string.openvibe_home_status_idle)
+    }
+    val detail = when {
+        bootstrapState is BootstrapUiState.Failed -> bootstrapState.message
+        serverState is OpenChamberServerState.Running -> {
+            val ocLabel = stringResource(
+                if (serverState.opencodeReady) {
+                    R.string.openvibe_home_detail_opencode_ready
+                } else {
+                    R.string.openvibe_home_detail_opencode_warming
+                },
+            )
+            val versionAndUrl = buildString {
+                append(serverState.openchamberVersion)
+                append(" • ")
+                append("\u2066")
+                append(serverState.baseUrl)
+                append("\u2069")
+            }
+            stringResource(R.string.openvibe_home_detail_running, versionAndUrl, ocLabel)
+        }
+        serverState is OpenChamberServerState.Failed -> serverState.message
+        bootstrapState is BootstrapUiState.Extracting -> {
+            val pct = (bootstrapState.progress.fraction * 100f).toInt().coerceIn(0, 100)
+            stringResource(
+                R.string.openvibe_home_detail_extracting,
+                pct,
+                bootstrapState.progress.extractedEntries,
+            )
+        }
+        bootstrapState is BootstrapUiState.Verifying -> bootstrapState.message
+        serverState is OpenChamberServerState.Starting -> serverState.stage
+        else -> stringResource(R.string.openvibe_home_detail_idle)
+    }
+    val isError = bootstrapState is BootstrapUiState.Failed || serverState is OpenChamberServerState.Failed
+    val indicator = when {
+        bootstrapState is BootstrapUiState.Failed || serverState is OpenChamberServerState.Failed -> StatusIndicator.None
+        bootstrapState is BootstrapUiState.Verifying ||
+            bootstrapState is BootstrapUiState.Extracting ||
+            serverState is OpenChamberServerState.Starting -> StatusIndicator.Working
+        serverState is OpenChamberServerState.Running -> StatusIndicator.Ready
+        else -> StatusIndicator.None
+    }
     Column(
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -711,79 +790,50 @@ private fun EngineStatusHeader(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = when {
-                        bootstrapState is BootstrapUiState.Failed ->
-                            stringResource(R.string.openvibe_home_status_bootstrap_error)
-                        serverState is OpenChamberServerState.Running ->
-                            stringResource(R.string.openvibe_home_status_ready)
-                        serverState is OpenChamberServerState.Failed ->
-                            stringResource(R.string.openvibe_home_status_failed)
-                        bootstrapState is BootstrapUiState.Extracting ->
-                            stringResource(R.string.openvibe_home_status_extracting)
-                        bootstrapState is BootstrapUiState.Verifying ->
-                            stringResource(R.string.openvibe_home_status_verifying)
-                        serverState is OpenChamberServerState.Starting ->
-                            stringResource(R.string.openvibe_home_status_starting)
-                        else -> stringResource(R.string.openvibe_home_status_idle)
-                    },
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.strongText,
-                    modifier = Modifier.semantics { heading() },
-                )
-                Spacer(Modifier.height(2.dp))
-                val detail = when {
-                    bootstrapState is BootstrapUiState.Failed -> bootstrapState.message
-                    serverState is OpenChamberServerState.Running -> {
-                        val ocLabel = stringResource(
-                            if (serverState.opencodeReady) {
-                                R.string.openvibe_home_detail_opencode_ready
-                            } else {
-                                R.string.openvibe_home_detail_opencode_warming
-                            },
-                        )
-                        val versionAndUrl = buildString {
-                            append(serverState.openchamberVersion)
-                            append(" • ")
-                            append("\u2066")
-                            append(serverState.baseUrl)
-                            append("\u2069")
-                        }
-                        stringResource(R.string.openvibe_home_detail_running, versionAndUrl, ocLabel)
-                    }
-                    serverState is OpenChamberServerState.Failed -> serverState.message
-                    bootstrapState is BootstrapUiState.Extracting -> {
-                        val pct = (bootstrapState.progress.fraction * 100f).toInt().coerceIn(0, 100)
-                        stringResource(
-                            R.string.openvibe_home_detail_extracting,
-                            pct,
-                            bootstrapState.progress.extractedEntries,
-                        )
-                    }
-                    bootstrapState is BootstrapUiState.Verifying -> bootstrapState.message
-                    serverState is OpenChamberServerState.Starting -> serverState.stage
-                    else -> stringResource(R.string.openvibe_home_detail_idle)
+                MotionSwap(
+                    value = statusTitle,
+                    reduceMotion = reduceMotion,
+                ) { title ->
+                    Text(
+                        text = title,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.strongText,
+                        modifier = Modifier.semantics { heading() },
+                    )
                 }
-                Text(
-                    text = detail,
-                    fontSize = 12.sp,
-                    color = if (bootstrapState is BootstrapUiState.Failed || serverState is OpenChamberServerState.Failed) {
-                        colors.danger
-                    } else {
-                        colors.secondaryText
-                    },
-                )
+                Spacer(Modifier.height(2.dp))
+                MotionSwap(
+                    value = detail to isError,
+                    reduceMotion = reduceMotion,
+                ) { (shownDetail, shownError) ->
+                    Text(
+                        text = shownDetail,
+                        fontSize = 12.sp,
+                        color = if (shownError) colors.danger else colors.secondaryText,
+                    )
+                }
             }
 
-            val isWorking = bootstrapState is BootstrapUiState.Verifying ||
-                bootstrapState is BootstrapUiState.Extracting ||
-                serverState is OpenChamberServerState.Starting
-            if (isWorking) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(22.dp),
-                    strokeWidth = 2.5.dp,
-                )
+            if (indicator != StatusIndicator.None) {
+                MotionSwap(
+                    value = indicator,
+                    reduceMotion = reduceMotion,
+                ) { shown ->
+                    when (shown) {
+                        StatusIndicator.Working -> CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.5.dp,
+                        )
+                        StatusIndicator.Ready -> OpenCodeIcon(
+                            symbol = SFSymbol.CheckmarkCircleFill,
+                            contentDescription = stringResource(R.string.openvibe_home_status_ready),
+                            tint = colors.accent,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        StatusIndicator.None -> Unit
+                    }
+                }
             }
         }
 
@@ -822,6 +872,20 @@ private fun EngineStatusHeader(
             }
         }
     }
+}
+
+/**
+ * Staggered entrance reveal for the Control Room cold-start sections: each section arrives on
+ * [Motion.surface] `index` beats apart, blurring and rising into place (a plain fade under
+ * Reduce Motion).
+ */
+@Composable
+private fun Modifier.entranceReveal(index: Int, reduceMotion: Boolean): Modifier {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(1f, Motion.surface.staggered(index, reduceMotion = reduceMotion))
+    }
+    return motionBlurReveal(progress.value, Motion.blurPanel, Motion.entranceRise, reduceMotion)
 }
 
 @Composable
