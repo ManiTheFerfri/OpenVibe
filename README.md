@@ -13,10 +13,10 @@
 
 <div align="center">
 
-  <a href="https://github.com/ManiTheFerfri/OpenVibe/releases/latest"><img src="https://img.shields.io/github/v/release/ManiTheFerfri/OpenVibe?style=for-the-badge&color=F59E0B&labelColor=0D1117" alt="Latest Release" /></a>
-  <img src="https://img.shields.io/badge/Stack-Kotlin%20%7C%20Compose%20%7C%20PRoot%20%7C%20Node%2024-F59E0B?style=for-the-badge&labelColor=0D1117" alt="Stack" />
-  <img src="https://img.shields.io/badge/Platform-Android%2013%2B%20(64--bit)-F59E0B?style=for-the-badge&labelColor=0D1117" alt="Platform" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-F59E0B?style=for-the-badge&labelColor=0D1117" alt="License" /></a>
+  <a href="https://github.com/ManiTheFerfri/OpenVibe/releases/latest"><img src="https://shieldcn.dev/github/release/ManiTheFerfri/OpenVibe.svg?theme=amber&mode=dark" alt="Latest Release" /></a>
+  <img src="https://shieldcn.dev/badge/Stack-Kotlin%20%7C%20Compose%20%7C%20PRoot%20%7C%20Node%2024.svg?theme=amber&mode=dark" alt="Stack" />
+  <img src="https://shieldcn.dev/badge/Platform-Android%2013%2B%20(64--bit).svg?theme=amber&mode=dark&logo=android" alt="Platform" />
+  <a href="LICENSE"><img src="https://shieldcn.dev/github/license/ManiTheFerfri/OpenVibe.svg?theme=amber&mode=dark" alt="License" /></a>
 
 </div>
 
@@ -238,9 +238,10 @@ OpenVibe stands on the shoulders of incredible open-source projects:
 
 <div align="center">
 
-[![GitHub](https://img.shields.io/badge/GitHub-181717?style=flat&logo=github&logoColor=white)](https://github.com/ManiTheFerfri/OpenVibe)
-[![Releases](https://img.shields.io/badge/Releases-F59E0B?style=flat&logo=github&logoColor=white)](https://github.com/ManiTheFerfri/OpenVibe/releases)
-[![Issues](https://img.shields.io/badge/Issues-334155?style=flat&logo=github&logoColor=white)](https://github.com/ManiTheFerfri/OpenVibe/issues)
+<a href="https://github.com/ManiTheFerfri/OpenVibe"><img src="https://shieldcn.dev/badge/GitHub-OpenVibe.svg?theme=amber&mode=dark&logo=github" alt="GitHub" /></a>
+<a href="https://github.com/ManiTheFerfri/OpenVibe/stargazers"><img src="https://shieldcn.dev/github/stars/ManiTheFerfri/OpenVibe.svg?theme=amber&mode=dark" alt="Stars" /></a>
+<a href="https://github.com/ManiTheFerfri/OpenVibe/releases"><img src="https://shieldcn.dev/badge/Releases-Latest.svg?theme=amber&mode=dark&logo=github" alt="Releases" /></a>
+<a href="https://github.com/ManiTheFerfri/OpenVibe/issues"><img src="https://shieldcn.dev/badge/Issues-OpenVibe.svg?theme=amber&mode=dark&logo=github" alt="Issues" /></a>
 
 </div>
 
