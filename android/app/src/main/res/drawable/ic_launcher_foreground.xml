@@ -11,7 +11,7 @@
     android:viewportWidth="786.7"
     android:viewportHeight="786.7">
     <group android:translateX="137.35" android:translateY="137.35">
-        <path android:fillColor="#5A5858" android:pathData="M320,224V352H192V224H320Z" />
+        <path android:fillColor="#FBAD00" android:pathData="M320,224V352H192V224H320Z" />
         <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
             android:pathData="M384,416H128V96H384V416ZM320,160H192V352H320V160Z" />
     </group>
